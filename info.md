@@ -12,7 +12,7 @@
 cJobCreator is a dynamic job management system for FiveM servers (both ESX and QB-Core/QBox). It allows admins to create, edit, and delete jobs at runtime — without restarting the server — through an NUI (HTML/JS) interface. All job data is persisted in a MySQL database and hot-reloaded on all clients when changes are made.
 
 Each job can have:
-- A **boss menu** laptop target (opens framework-native boss panel)
+- A **boss menu** laptop target (opens the built-in menu on ESX or the framework menu on QB/QBox)
 - A **wardrobe** locker target (opens an ox_lib menu of the job's `illenium-appearance` outfits)
 - A **garage** with two positions: a *retrieve* prop target (opens car vehicle spawn menu) and a *spawn* position (where cars appear)
 - A **helipad** with two positions: a *retrieve* prop target (opens helicopter spawn menu) and a *spawn* position (where helicopters appear)
@@ -33,10 +33,12 @@ cJobCreator/
 ├── client/
 │   ├── framework.lua    — Dynamic client framework bridge, group grades and notification normalization
 │   ├── main.lua         — All client logic: targets, NUI callbacks and commands
-│   └── target.lua       — local prop streaming and ox_target registration
+│   ├── target.lua       — local prop streaming and ox_target registration
+│   └── boss.lua         — compact ESX boss menu
 ├── server/
 │   ├── framework.lua    — Dynamic server framework bridge, startup syncing and job queries
-│   └── main.lua         — All server logic: schema bootstrap, DB queries, framework sync, callbacks
+│   ├── main.lua         — schema bootstrap, DB queries and framework sync
+│   └── boss.lua         — ESX boss permissions, staff management and shared funds
 ├── html/                — NUI frontend (index.html + css/style.css + js/script.js)
 ├── locales/
 │   ├── en.json

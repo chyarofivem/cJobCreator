@@ -7,6 +7,7 @@ version '3.1.0'
 client_scripts {
     'client/framework.lua',
     'client/target.lua',
+    'client/boss.lua',
     'client/main.lua'
 }
 
@@ -18,7 +19,8 @@ shared_scripts {
 server_scripts {
     '@oxmysql/lib/MySQL.lua',
     'server/framework.lua',
-    'server/main.lua'
+    'server/main.lua',
+    'server/boss.lua'
 }
 
 dependencies { 'ox_lib', 'oxmysql', 'ox_inventory', 'ox_target' }

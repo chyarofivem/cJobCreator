@@ -75,13 +75,8 @@ end
 
 -- Open the management menu for the group that owns the laptop.
 function Framework.OpenBossMenu(job)
-    if Framework.Type == 'esx' and GetResourceState('esx_society') == 'started' then
-        lib.callback('hPoslovi:server:getBossOptions', false, function(options)
-            if not options then return end
-            TriggerEvent('esx_society:openBossMenu', job, function(_, menu)
-                if menu and menu.close then menu.close() end
-            end, options)
-        end, job)
+    if Framework.Type == 'esx' then
+        JobBossMenu.Open(job)
         return
     end
 

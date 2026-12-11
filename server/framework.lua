@@ -120,25 +120,6 @@ function Framework.CheckPerms(source)
     return false
 end
 
-function Framework.GetSociety(jobName)
-    local hasExport, society = pcall(function() return exports.esx_society:GetSociety(jobName) end)
-    if hasExport then return society end
-
-    TriggerEvent('esx_society:getSociety', jobName, function(registered)
-        society = registered
-    end)
-    return type(society) == 'table' and society or nil
-end
-
-function Framework.RegisterSociety(jobName, label)
-    local society = Framework.GetSociety(jobName)
-    if society then return society end
-
-    local account = 'society_' .. jobName
-    TriggerEvent('esx_society:registerSociety', jobName, label, account, account, account, { type = 'private' })
-    return Framework.GetSociety(jobName)
-end
-
 -- Include framework persistence in the same transaction as the job.
 function Framework.AddJobQueries(queries, jobName, jobLabel, grades)
     if Framework.Type == 'esx' then
