@@ -16,25 +16,9 @@ Config.Locale = 'en' -- Available: 'en', 'hr'
 Config.AccentColor = 'blue'
 
 -- ===========================================
--- MARKER SETTINGS
+-- OX_TARGET SETTINGS
 -- ===========================================
-Config.MarkerType = 21 -- Set to -1 for custom markers
-Config.MarkerDrawDistance = 3
 Config.InteractDistance = 3
-Config.MarkerSize = vector3(0.8, 0.8, 0.8)
-Config.MarkerColor = { r = 255, g = 255, b = 255 }
-
--- Custom marker textures (if MarkerType = -1)
-Config.MarkerYTD = false -- Texture dictionary name
-
--- Marker texture overrides (set to false to disable, or texture name to use custom)
-Config.InventoryMarker = false
-Config.WardRobeMarker = false
-Config.BossMenuMarker = false
-Config.Vehicle1Marker = false
-Config.Vehicle2Marker = false
-Config.Helipad1Marker = false  -- Texture override for helipad retrieve marker
-Config.Helipad2Marker = false  -- Texture override for helipad deposit marker
 
 -- ===========================================
 -- JOB SYSTEM SETTINGS

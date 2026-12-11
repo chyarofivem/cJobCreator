@@ -63,75 +63,52 @@ function Framework.Notify(msg)
     end
 end
 
--- Text UI Show/Hide
-function Framework.ShowTextUI(msg)
-    lib.showTextUI('[E] - ' .. msg, {
-        position = 'right-center',
-        icon = 'circle',
-        style = {
-            borderRadius = 10,
-            backgroundColor = 'rgba(0, 0, 0, 0.5)',
-            color = '#ffffff',
-        },
-    })
+-- Resolve the grade for the group that owns the interaction.
+function Framework.GetGroupGrade(name)
+    local job = CurrentJob
+    local second = CurrentJob2
+    local grade = job and job.name == name and tonumber(job.grade) or nil
+    local secondGrade = second and second.name == name and tonumber(second.grade) or nil
+    if grade and secondGrade then return math.max(grade, secondGrade) end
+    return grade or secondGrade
 end
 
-function Framework.HideTextUI()
-    lib.hideTextUI()
-end
-
--- Boss menu opener
+-- Open the management menu for the group that owns the laptop.
 function Framework.OpenBossMenu(job)
-    print("[cJobCreator DEBUG] Framework.OpenBossMenu called for job: " .. tostring(job))
-    print("[cJobCreator DEBUG] Framework.Type: " .. tostring(Framework.Type))
-    
-    if Framework.Type == 'esx' then
-        TriggerEvent('esx_society:openBossMenu', job, function(data, menu)
-            menu.close()
-        end, {
-            wash = false
-        })
-    elseif GetResourceState('qbx_management') == 'started' then
-        print("[cJobCreator DEBUG] Invoking qbx_management OpenBossMenu")
-        pcall(function()
-            local pData = exports.qbx_core:GetPlayerData()
-            local jobInfo = pData.job
-            print("[cJobCreator DEBUG] Player Job details:")
-            print("  - Name: " .. tostring(jobInfo.name))
-            print("  - Grade Level: " .. tostring(jobInfo.grade.level))
-            print("  - Grade Name: " .. tostring(jobInfo.grade.name))
-            print("  - IsBoss: " .. tostring(jobInfo.isboss))
-            print("  - Payment: " .. tostring(jobInfo.payment))
-            
-            local qbxJob = exports.qbx_core:GetJob(jobInfo.name)
-            if qbxJob then
-                print("[cJobCreator DEBUG] Registered Job details in QBox:")
-                print("  - Label: " .. tostring(qbxJob.label))
-                print("  - Grades:")
-                for gradeIdx, gradeData in pairs(qbxJob.grades) do
-                    print("    - Grade " .. tostring(gradeIdx) .. " (" .. type(gradeIdx) .. "): Name = " .. tostring(gradeData.name) .. ", IsBoss = " .. tostring(gradeData.isboss) .. ", Payment = " .. tostring(gradeData.payment))
-                end
-            else
-                print("[cJobCreator DEBUG] Job is not registered in QBox core!")
-            end
-        end)
-        exports.qbx_management:OpenBossMenu('job')
-    elseif GetResourceState('qb-bossmenu') == 'started' then
-        print("[cJobCreator DEBUG] Triggering qb-bossmenu:client:OpenMenu")
-        TriggerEvent('qb-bossmenu:client:OpenMenu')
+    if Framework.Type == 'esx' and GetResourceState('esx_society') == 'started' then
+        lib.callback('hPoslovi:server:getBossOptions', false, function(options)
+            if not options then return end
+            TriggerEvent('esx_society:openBossMenu', job, function(_, menu)
+                if menu and menu.close then menu.close() end
+            end, options)
+        end, job)
+        return
+    end
+
+    local player = Framework.GetPlayerData()
+    local groupType
+    if player.job and player.job.name == job then
+        groupType = 'job'
+    elseif player.gang and player.gang.name == job then
+        groupType = 'gang'
+    end
+
+    if groupType and Framework.Type == 'qbx' and GetResourceState('qbx_management') == 'started' then
+        exports.qbx_management:OpenBossMenu(groupType)
+    elseif groupType and Framework.Type == 'qb' and
+        (GetResourceState('qb-management') == 'started' or GetResourceState('qb-bossmenu') == 'started') then
+        TriggerEvent(groupType == 'gang' and 'qb-gangmenu:client:OpenMenu' or 'qb-bossmenu:client:OpenMenu')
     else
-        print("[cJobCreator DEBUG] No boss menu resource (esx_society, qbx_management, or qb-bossmenu) is started!")
+        DebugLog('Boss menu unavailable for ' .. job)
     end
 end
 
 -- Framework-agnostic Spawn Point Clear check
 function Framework.IsSpawnPointClear(coords, radius)
     local vehicles = GetGamePool('CVehicle')
-    local radiusSq = radius * radius
     for i = 1, #vehicles do
         local vehCoords = GetEntityCoords(vehicles[i])
-        local distSq = #(coords - vehCoords)
-        if distSq <= radiusSq then
+        if #(coords - vehCoords) <= radius then
             return false
         end
     end
@@ -236,7 +213,7 @@ end)
 
 RegisterNetEvent('qbx_core:client:onJobUpdate', function(jobName, job)
     if job then
-        CurrentJob = { name = jobName, grade = job.grade }
+        CurrentJob = { name = jobName, grade = type(job.grade) == "table" and job.grade.level or job.grade }
     else
         CurrentJob = { name = 'unemployed', grade = 0 }
     end

@@ -1,4 +1,4 @@
-# cJobCreator - Job & Faction Manager
+# cJobCreator 3.1.0 - Job & Faction Manager
 
 `cJobCreator` is a premium, state-of-the-art job and faction creation system for FiveM (ESX). It replaces standard console/chat menus and basic UI elements with a calm, dark NUI job editor for admins and ox_lib menus for everything players use.
 
@@ -26,8 +26,12 @@
 - **On-Demand Loading**: Client fetches translation strings from `/locales/*.json` dynamically using native `LoadResourceFile()` and sends them to the UI.
 - **Automatic DOM Compile**: A lightweight jQuery loop parses elements marked with `data-translate` attributes, ensuring 100% translation coverage of NUI screens without client-side lag.
 
-### 5. Configurable Position Markers & Systems
-- **Auto Gridsystem Sync**: Register/unregister marker positions for Wardrobe, Inventories (Stashes), Boss Menus, and Garage access points dynamically.
+### 5. Alt interactions with ox_target
+- **Storage** uses the safe (`prop_ld_int_safe_01` on stock GTA V).
+- **Wardrobe** uses the locker (`p_cs_locker_01_s`).
+- **Garage and helipad pickup** use the parking meter (`prop_parkingpay`). Return zones appear around the configured spawn point for drivers.
+- **Boss menu** uses the laptop (`as_prop_as_laptop_01a`). On ESX, cJobCreator registers missing societies for jobs with a laptop. Account actions appear when the society has a shared account, and the native menu still requires an ESX boss grade.
+- Set positions in the job editor. The resource creates the props near players and updates them when jobs change.
 - **Illenium Appearance Wardrobe**: Open wardrobes, preview, save, or delete uniforms directly from a shared faction vault (grade-restricted for administrative options).
 - **Database-Stored Faction Garages**: Register vehicles with custom model spawn codes, labels, plate prefixes, colors (RGB), and full engine/suspension modification packages.
 
@@ -35,17 +39,11 @@
 
 ## 🔧 Installation & Database Setup
 
-1. **Extract/Move Folder**: Place `cJobCreator` inside your server resources directory (e.g. `[skripte]/cJobCreator`).
-2. **Import Database Schema**: Run the provided `database.sql` script. This sets up the following schema tables:
-   - `hposlovi_jobs` - Faction registration info.
-   - `hposlovi_positions` - Vector3 positions of boss menus, wardrobes, inventories, and garages.
-   - `hposlovi_inventories` - Faction stash sizes, weights, and minimum grade accesses.
-   - `hposlovi_vehicles` - Faction garage fleet configurations.
-   - `hposlovi_outfits` - Saved faction uniforms.
-3. **Configure Dependencies**: Add to your `server.cfg`:
-   ```cfg
-   ensure cJobCreator
-   ```
+1. Place `cJobCreator` in your server's resources directory.
+2. Configure oxmysql with your existing MySQL or MariaDB database. Its account must be able to create and alter tables. On startup, `cJobCreator` creates and upgrades its five `hposlovi_*` tables automatically.
+3. Start your framework, the dependencies below, and any framework-specific boss menu before `cJobCreator`. Add `ensure cJobCreator` to `server.cfg`.
+
+The editor ships with its fonts and JavaScript. Change its accent in `config/config.lua`.
 
 ---
 
@@ -54,7 +52,7 @@
 - **Framework**: `es_extended` (ESX)
 - **Database**: `oxmysql`
 - **Inventory**: `ox_inventory`
-- **Gridsystem/Markers**: `ox_gridsystem`
+- **World interactions**: `ox_target`
 - **Appearance**: `illenium-appearance`
 - **Society**: `esx_society`
 - **Utilities**: `ox_lib`
@@ -73,21 +71,16 @@ Config.Debug = false -- Enable detailed console logs
 Config.Locale = 'en' -- Options: 'en', 'hr'
 
 -- ===========================================
--- MARKER SETTINGS
+-- OX_TARGET SETTINGS
 -- ===========================================
-Config.MarkerType = 21 -- Set to -1 for custom textures
-Config.MarkerDrawDistance = 3
-Config.InteractDistance = 2
-Config.MarkerSize = vector3(0.8, 0.8, 0.8)
-Config.MarkerColor = { r = 255, g = 255, b = 255 }
+Config.InteractDistance = 3
 
 -- Default fallback grades if none are defined during job creation
-Config.IfNotGrades =  {
-    { grade = 0, name = 'recruit', label = 'Recruit', salary = '1000' },
-    { grade = 1, name = 'officer', label = 'Officer', salary = '2000' },
-    { grade = 2, name = 'sergeant', label = 'Sergeant', salary = '2500' },
-    { grade = 3, name = 'lieutenant', label = 'Lieutenant', salary = '3000' },
-    { grade = 4, name = 'boss', label = 'Chief', salary = '3500' },
+Config.IfNotGrades = {
+    { grade = 0, name = 'recruit', label = 'Recruit', salary = '0' },
+    { grade = 1, name = 'employee', label = 'Employee', salary = '0' },
+    { grade = 2, name = 'manager', label = 'Manager', salary = '0' },
+    { grade = 3, name = 'boss', label = 'Boss', salary = '0' },
 }
 
 -- Commands
@@ -128,4 +121,4 @@ Locales are loaded directly from the `locales/` directory:
 
 - **ESX society integration**: Triggered via `YourBossmenuFunc` custom configurations in `config.lua` or server events calling `esx_society:openBossMenu`.
 - **Illenium wardrobe handler**: Dynamic grade evaluation reads positions from the database first, confirms permissions, and opens wardrobes using `illenium-appearance` API hooks.
-- **Refresh Flow**: Creating or modifying a job auto-executes `ESX.RefreshJobs()` and triggers `hPoslovi:client:refreshJobs` globally to redraw and synchronize markers on all clients.
+- **Refresh Flow**: Creating or modifying a job auto-executes `ESX.RefreshJobs()` and triggers `hPoslovi:client:refreshJobs` globally to synchronize ox_target interactions on all clients.

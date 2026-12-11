@@ -1,6 +1,7 @@
 let locales = {};
 let isModifying = false;
 let activeTab = 'general';
+let savingJob = false;
 
 // In-memory job creator state
 let datafaz = emptyJob();
@@ -18,7 +19,7 @@ function emptyJob() {
     return {
         job: '',
         label: '',
-        bossmenu: { gradoboss: 4 },
+        bossmenu: { gradoboss: 3 },
         camerino: null,
         garage: { pos1: null, pos2: null, heading: 0.0, veicoli: [] },
         helipad: { pos1: null, pos2: null, heading: 0.0 },
@@ -130,8 +131,8 @@ function iconButton(name, tip, attrs = '', extraClass = '') {
 
 function hydrateIcons(root) {
     $(root).find('i[data-icon]').each(function () {
-        const inButton = $(this).closest('.btn').length > 0;
-        $(this).replaceWith(icon($(this).data('icon'), inButton ? 16 : 20));
+        const size = $(this).closest('.nav-row').length ? 24 : $(this).closest('.btn').length ? 16 : 20;
+        $(this).replaceWith(icon($(this).data('icon'), size));
     });
     $(root).find('[data-icon-btn]').each(function () {
         $(this).html(icon($(this).data('icon-btn')));
@@ -145,7 +146,7 @@ function hydrateIcons(root) {
 
 // fill = 700, hover = 800, text = 500, glow = 400 (indigo, violet, purple: text 400, glow 300)
 const ACCENT_PRESETS = {
-    blue:    ['#1d4ed8', '#1e40af', '#3b82f6', '#60a5fa'],
+    blue:    ['#3a5bff', '#2449d8', '#688cfc', '#95b2fd'],
     indigo:  ['#4338ca', '#3730a3', '#818cf8', '#a5b4fc'],
     violet:  ['#6d28d9', '#5b21b6', '#a78bfa', '#c4b5fd'],
     purple:  ['#7e22ce', '#6b21a8', '#c084fc', '#d8b4fe'],
@@ -163,8 +164,6 @@ const ACCENT_PRESETS = {
     cyan:    ['#0e7490', '#155e75', '#06b6d4', '#22d3ee'],
     sky:     ['#0369a1', '#075985', '#0ea5e9', '#38bdf8']
 };
-
-const SIDEBAR_HEX = '#1c1e23';
 
 function srgbToLinear(c) {
     c /= 255;
@@ -239,11 +238,12 @@ function deriveAccent(hex) {
     const hover = oklchToHex(fillL - 0.065, base.c * 0.85, base.h);
     let textL = 0.68;
     let text = oklchToHex(textL, base.c, base.h);
-    if (contrast(text, SIDEBAR_HEX) < 4.5) {
-        textL = 0.75;
+    const sidebar = getComputedStyle(document.documentElement).getPropertyValue('--sidebar').trim();
+    while (contrast(text, sidebar) < 4.5 && textL < 1) {
+        textL += 0.01;
         text = oklchToHex(textL, base.c, base.h);
     }
-    const glow = oklchToHex(textL + 0.07, base.c, base.h);
+    const glow = oklchToHex(textL + 0.01, base.c, base.h);
     return [fill, hover, text, glow];
 }
 
@@ -507,17 +507,25 @@ function hideUI() {
 }
 
 function closeUI() {
+    if (savingJob) return;
     hideUI();
     post('close', {});
 }
 
 function openDrawer() {
     $('#app').addClass('drawer-open');
+    $('#menu-btn').attr('aria-expanded', 'true');
+    $('.main').attr('inert', '');
     $('#sidebar .nav-row.active').trigger('focus');
 }
 
-function closeDrawer() {
-    $('#app').removeClass('drawer-open');
+function closeDrawer(restoreFocus = false) {
+    const app = $('#app');
+    const wasOpen = app.hasClass('drawer-open');
+    app.removeClass('drawer-open');
+    $('.main').removeAttr('inert');
+    $('#menu-btn').attr('aria-expanded', 'false');
+    if (wasOpen && restoreFocus) $('#menu-btn').trigger('focus');
 }
 
 function setPage(title, subtitle) {
@@ -530,6 +538,10 @@ function applyLocalesToHTML() {
         const key = $(this).data('translate');
         if (locales[key]) $(this).text(locales[key]);
     });
+    $('[data-aria-key]').each(function () {
+        const label = locales[this.dataset.ariaKey];
+        if (label) $(this).attr('aria-label', label);
+    });
     $('[data-tip-key]').each(function () {
         const key = $(this).data('tip-key');
         const text = locales[key] || $(this).attr('data-tip');
@@ -539,6 +551,7 @@ function applyLocalesToHTML() {
 
 function readOpenPayload(item) {
     locales = item.locales || {};
+    document.documentElement.lang = item.language || 'en';
     applyAccent(item.accent);
     applyLocalesToHTML();
 }
@@ -546,6 +559,16 @@ function readOpenPayload(item) {
 // ==========================================
 // CREATOR: TABS AND HEADER
 // ==========================================
+
+function moveNavPill(row) {
+    if (!row) return;
+    row.closest('.nav').style.setProperty('--nav-pill-y', `${row.offsetTop}px`);
+}
+
+function resetNavPill() {
+    $('.nav').removeClass('is-hovering');
+    moveNavPill(document.querySelector('.nav-row.active'));
+}
 
 function switchTab(tab) {
     activeTab = tab;
@@ -556,7 +579,8 @@ function switchTab(tab) {
     const view = $(`#tab-${tab}`).addClass('active');
     setPage(t(view.data('title-key'), view.data('title')), t(view.data('sub-key'), view.data('sub')));
 
-    closeDrawer();
+    resetNavPill();
+    closeDrawer(true);
     $('#content').scrollTop(0);
 }
 
@@ -582,22 +606,23 @@ function updateCounts() {
 // ==========================================
 
 const xyz = (c) => ({ x: c.x, y: c.y, z: c.z });
+const propPosition = (c) => ({ ...xyz(c), heading: c.heading });
 
 const POSITIONS = {
     bossmenu: {
         key: 'ui_pos_bossmenu', label: 'Boss menu', type: 'bossmenu',
         get: () => datafaz.bossmenu.pos,
-        set: (c) => { datafaz.bossmenu.pos = xyz(c); }
+        set: (c) => { datafaz.bossmenu.pos = propPosition(c); }
     },
     wardrobe: {
         key: 'ui_pos_wardrobe', label: 'Wardrobe', type: 'wardrobe',
         get: () => datafaz.camerino,
-        set: (c) => { datafaz.camerino = xyz(c); }
+        set: (c) => { datafaz.camerino = propPosition(c); }
     },
     garage_pickup: {
         key: 'ui_pos_takeout', label: 'Take-out point', type: 'garage_pickup',
         get: () => datafaz.garage.pos1,
-        set: (c) => { datafaz.garage.pos1 = xyz(c); }
+        set: (c) => { datafaz.garage.pos1 = propPosition(c); }
     },
     garage_spawn: {
         key: 'ui_pos_garage_spawn', label: 'Spawn and return point', type: 'garage_spawn', heading: true,
@@ -608,7 +633,7 @@ const POSITIONS = {
     helipad_pickup: {
         key: 'ui_pos_takeout', label: 'Take-out point', type: 'helipad_pickup',
         get: () => datafaz.helipad.pos1,
-        set: (c) => { datafaz.helipad.pos1 = xyz(c); }
+        set: (c) => { datafaz.helipad.pos1 = propPosition(c); }
     },
     helipad_spawn: {
         key: 'ui_pos_helipad_spawn', label: 'Landing pad', type: 'helipad_spawn', heading: true,
@@ -619,7 +644,7 @@ const POSITIONS = {
     inventory: {
         key: 'ui_pos_storage', label: 'Position', type: 'inventory',
         get: () => pendingInvCoords,
-        set: (c) => { pendingInvCoords = xyz(c); }
+        set: (c) => { pendingInvCoords = propPosition(c); }
     }
 };
 
@@ -710,7 +735,7 @@ function setupCreatorMode(existingJobData) {
         // Lua encodes an empty table as [], so drop array-shaped or position-less values
         const rawBossMenu = existingJobData.bossmenu;
         const validBoss = rawBossMenu && !Array.isArray(rawBossMenu);
-        const bossmenu = { gradoboss: (validBoss && rawBossMenu.gradoboss) || 4 };
+        const bossmenu = { gradoboss: validBoss ? rawBossMenu.gradoboss ?? 3 : 3 };
         if (validBoss && rawBossMenu.pos && typeof rawBossMenu.pos === 'object') {
             bossmenu.pos = rawBossMenu.pos;
         }
@@ -729,6 +754,7 @@ function setupCreatorMode(existingJobData) {
         datafaz = emptyJob();
         datafaz.job = (existingJobData && existingJobData.job) || '';
         datafaz.label = existingJobData ? (existingJobData.label || '') : '';
+        datafaz.bossmenu.gradoboss = existingJobData?.bossmenu?.gradoboss ?? 3;
     }
 
     pendingInvCoords = null;
@@ -853,7 +879,9 @@ function renderHelipadVehiclesList() {
 function refreshVehiclesList() {
     const list = $('#creator-vehicles-list');
     if (!list.children('.row').length) list.html(skeletonRows(2));
-    post('getJobVehicles', { job: datafaz.job }, function (vehicles) {
+    const selectedJob = datafaz;
+    post('getJobVehicles', { job: selectedJob.job }, function (vehicles) {
+        if (datafaz !== selectedJob || !isModifying) return;
         vehicles = Array.isArray(vehicles) ? vehicles : [];
         savedVehicleCount = vehicles.length;
         updateCounts();
@@ -861,6 +889,7 @@ function refreshVehiclesList() {
             ? emptyState('car', t('ui_no_vehicles', 'Vehicles you add appear here.'))
             : vehicles.map((veh) => vehicleRow(veh, `data-delete-db-veh="${esc(veh.id)}" data-name="${esc(veh.label)}"`, t('ui_remove_vehicle', 'Remove vehicle'))).join(''));
     }).fail(function () {
+        if (datafaz !== selectedJob || !isModifying) return;
         list.html(errorState(t('ui_err_load_vehicles', "Vehicles couldn't be loaded."), 'data-retry="vehicles"'));
     });
 }
@@ -868,7 +897,9 @@ function refreshVehiclesList() {
 function refreshHelipadVehiclesList() {
     const list = $('#creator-helivehicles-list');
     if (!list.children('.row').length) list.html(skeletonRows(2));
-    post('getJobHeliVehicles', { job: datafaz.job }, function (vehicles) {
+    const selectedJob = datafaz;
+    post('getJobHeliVehicles', { job: selectedJob.job }, function (vehicles) {
+        if (datafaz !== selectedJob || !isModifying) return;
         vehicles = Array.isArray(vehicles) ? vehicles : [];
         savedHeliCount = vehicles.length;
         updateCounts();
@@ -876,6 +907,7 @@ function refreshHelipadVehiclesList() {
             ? emptyState('helicopter', t('ui_no_helicopters', 'Helicopters you add appear here.'))
             : vehicles.map((veh) => vehicleRow(veh, `data-delete-db-heli="${esc(veh.id)}" data-name="${esc(veh.label)}"`, t('ui_remove_helicopter', 'Remove helicopter'))).join(''));
     }).fail(function () {
+        if (datafaz !== selectedJob || !isModifying) return;
         list.html(errorState(t('ui_err_load_helicopters', "Helicopters couldn't be loaded."), 'data-retry="helis"'));
     });
 }
@@ -1043,14 +1075,29 @@ function addFleetVehicle(prefix) {
     if (isHeli) vehicle.vehicle_type = 'heli';
 
     if (isModifying) {
-        post(isHeli ? 'addHeliVehicle' : 'addVehicle', { job: datafaz.job, vehicle: vehicle });
-        setTimeout(isHeli ? refreshHelipadVehiclesList : refreshVehiclesList, 300);
-    } else {
-        const pad = isHeli ? datafaz.helipad : datafaz.garage;
-        if (!pad.veicoli) pad.veicoli = [];
-        pad.veicoli.push(vehicle);
-        (isHeli ? renderHelipadVehiclesList : renderCreatorVehiclesList)();
+        const job = datafaz.job;
+        const button = $(`#${prefix}-form :submit`);
+        if (button.prop('disabled')) return;
+        setButtonLoading(button, true);
+        const errorText = t('failed_add_veh', 'Could not add the vehicle.');
+        post(isHeli ? 'addHeliVehicle' : 'addVehicle', { job, vehicle }, function (result) {
+            if (job !== datafaz.job || !isModifying) return;
+            if (result && result.ok) {
+                resetFleetForm(prefix);
+                (isHeli ? refreshHelipadVehiclesList : refreshVehiclesList)();
+            } else {
+                toast('error', errorText);
+            }
+        }).fail(() => {
+            if (job === datafaz.job && isModifying) toast('error', errorText);
+        }).always(() => setButtonLoading(button, false));
+        return;
     }
+
+    const pad = isHeli ? datafaz.helipad : datafaz.garage;
+    if (!pad.veicoli) pad.veicoli = [];
+    pad.veicoli.push(vehicle);
+    (isHeli ? renderHelipadVehiclesList : renderCreatorVehiclesList)();
 
     resetFleetForm(prefix);
     $(`#${prefix}-label`).trigger('focus');
@@ -1121,11 +1168,36 @@ function saveJob() {
 }
 
 function saveJobConfig() {
-    post('saveJob', { data: datafaz, isModifying: isModifying });
-    closeUI();
+    commitJobChange('saveJob', { data: datafaz, isModifying: isModifying },
+        t('ui_save_failed', 'Could not save the job. Try again.'));
+}
+
+function commitJobChange(endpoint, payload, errorText) {
+    if (savingJob) return;
+    savingJob = true;
+    const button = $('#save-job-btn');
+    setButtonLoading(button, true);
+
+    function completeSave() {
+        savingJob = false;
+        setButtonLoading(button, false);
+    }
+
+    post(endpoint, payload, function (result) {
+        completeSave();
+        if (result && result.ok) {
+            closeUI();
+        } else {
+            toast('error', result && result.message || errorText);
+        }
+    }).fail(function () {
+        completeSave();
+        toast('error', errorText);
+    });
 }
 
 function confirmDeleteJob() {
+    if (savingJob) return;
     openModal({
         title: t('ui_delete_job_title', "Delete '%s'?", datafaz.label || datafaz.job),
         desc: t('ui_delete_job_body', "Its ranks, storage, vehicles and outfits are removed for everyone. This can't be undone."),
@@ -1138,8 +1210,8 @@ function confirmDeleteJob() {
             </div>
         `,
         onConfirm: function () {
-            post('deleteJob', { job: datafaz.job });
-            closeUI();
+            commitJobChange('deleteJob', { job: datafaz.job },
+                t('ui_delete_failed', 'Could not delete the job. Try again.'));
         }
     });
     $('#modal-confirm').prop('disabled', true);
@@ -1159,7 +1231,7 @@ $(document).ready(function () {
     $(document).on('keydown', function (e) {
         if (e.key === 'Escape') {
             if (isModalOpen()) dismissModal();
-            else if ($('#app').hasClass('drawer-open')) closeDrawer();
+            else if ($('#app').hasClass('drawer-open')) closeDrawer(true);
             else if (!$('#ui').is('[hidden]')) closeUI();
         } else if (e.key === 'Tab' && isModalOpen()) {
             trapModalFocus(e);
@@ -1172,8 +1244,16 @@ $(document).ready(function () {
     // Shell
     $(document).on('click', '[data-close-ui]', closeUI);
     $('#menu-btn').on('click', openDrawer);
-    $('#scrim').on('click', closeDrawer);
-    $('.nav-row').on('click', function () { switchTab($(this).data('tab')); });
+    $('#scrim').on('click', () => closeDrawer(true));
+    $('.nav-row').on('click', function () { switchTab($(this).data('tab')); }).on('mouseenter', function () {
+        $('.nav').addClass('is-hovering');
+        moveNavPill(this);
+    });
+    $('.nav').on('mouseleave', resetNavPill);
+    $(window).on('resize', function () {
+        if (window.matchMedia('(min-width: 1024px)').matches) closeDrawer();
+        resetNavPill();
+    });
 
     // Modal
     $('#modal-close, #modal-cancel').on('click', dismissModal);
@@ -1240,8 +1320,16 @@ $(document).ready(function () {
             confirmLabel: isHeli ? t('ui_remove_helicopter', 'Remove helicopter') : t('ui_remove_vehicle', 'Remove vehicle'),
             danger: true,
             onConfirm: function () {
-                post('deleteVehicle', { id: id, job: datafaz.job });
-                setTimeout(isHeli ? refreshHelipadVehiclesList : refreshVehiclesList, 300);
+                const job = datafaz.job;
+                const errorText = t('failed_delete_veh', 'Could not remove the vehicle.');
+                function failed() {
+                    if (job === datafaz.job && isModifying) toast('error', errorText);
+                }
+                post('deleteVehicle', { id, job }, function (result) {
+                    if (job !== datafaz.job || !isModifying) return;
+                    if (result && result.ok) (isHeli ? refreshHelipadVehiclesList : refreshVehiclesList)();
+                    else failed();
+                }).fail(failed);
             }
         });
     });

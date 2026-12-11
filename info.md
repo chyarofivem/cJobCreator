@@ -1,8 +1,8 @@
-# cJobCreator — Technical Reference (v3.0.0)
+# cJobCreator — Technical Reference (v3.1.0)
 
 > **Resource name:** `cJobCreator`  
 > **Internal event prefix:** `hPoslovi`  
-> **Framework:** ESX (es_extended) / QB-Core / QBox + ox_lib + ox_inventory + illenium-appearance  
+> **Framework:** ESX (es_extended) / QB-Core / QBox + ox_lib + ox_inventory + ox_target + illenium-appearance
 > **Language:** Lua (FiveM)
 
 ---
@@ -12,11 +12,11 @@
 cJobCreator is a dynamic job management system for FiveM servers (both ESX and QB-Core/QBox). It allows admins to create, edit, and delete jobs at runtime — without restarting the server — through an NUI (HTML/JS) interface. All job data is persisted in a MySQL database and hot-reloaded on all clients when changes are made.
 
 Each job can have:
-- A **boss menu** marker (opens framework-native boss panel)
-- A **wardrobe** marker (opens an ox_lib menu of the job's `illenium-appearance` outfits)
-- A **garage** with two positions: a *retrieve* marker (opens car vehicle spawn menu) and a *spawn* position (where cars appear)
-- A **helipad** with two positions: a *retrieve* marker (opens helicopter spawn menu) and a *spawn* position (where helicopters appear)
-- Up to N **inventory** markers (opens `ox_inventory` stashes)
+- A **boss menu** laptop target (opens framework-native boss panel)
+- A **wardrobe** locker target (opens an ox_lib menu of the job's `illenium-appearance` outfits)
+- A **garage** with two positions: a *retrieve* prop target (opens car vehicle spawn menu) and a *spawn* position (where cars appear)
+- A **helipad** with two positions: a *retrieve* prop target (opens helicopter spawn menu) and a *spawn* position (where helicopters appear)
+- Up to N **inventory** safe targets (opens `ox_inventory` stashes)
 - A list of **grades** (synced to framework native structures)
 - A list of **vehicles** split by type — `car` (spawned from garage) and `heli` (spawned from helipad), both stored in `hposlovi_vehicles` filtered by `vehicle_type`
 - A set of **outfits** (stored in `hposlovi_outfits`, per-job, managed by boss-grade players)
@@ -31,11 +31,11 @@ cJobCreator/
 │   ├── config.lua       — All configuration (shared: loaded on both client and server)
 │   └── data.json        — Legacy/example job data (not used at runtime)
 ├── client/
-│   ├── framework.lua    — Dynamic client framework bridge, TextUI & notification normalization [NEW in v3.0.0]
-│   ├── main.lua         — All client logic: markers, NUI callbacks, commands [Updated to clean English in v3.0.0]
-│   └── marker.lua       — ox_gridsystem marker registration helpers
+│   ├── framework.lua    — Dynamic client framework bridge, group grades and notification normalization
+│   ├── main.lua         — All client logic: targets, NUI callbacks and commands
+│   └── target.lua       — local prop streaming and ox_target registration
 ├── server/
-│   ├── framework.lua    — Dynamic server framework bridge, startup syncing, migrations [NEW in v3.0.0]
+│   ├── framework.lua    — Dynamic server framework bridge, startup syncing and job queries
 │   └── main.lua         — All server logic: schema bootstrap, DB queries, framework sync, callbacks
 ├── html/                — NUI frontend (index.html + css/style.css + js/script.js)
 ├── locales/
@@ -54,19 +54,7 @@ All keys live on the global `Config` table (shared script, available on both sid
 |-----|------|-------------|
 | `Config.Debug` | bool | Enables `[hPoslovi DEBUG]` console prints |
 | `Config.Locale` | string | Active locale — `'en'` or `'hr'` |
-| `Config.MarkerType` | number | GTA marker type integer (`-1` = custom texture) |
-| `Config.MarkerDrawDistance` | number | Distance at which markers become visible |
-| `Config.InteractDistance` | number | Distance at which the TextUI prompt appears |
-| `Config.MarkerSize` | vector3 | Scale of all markers |
-| `Config.MarkerColor` | `{r,g,b}` | Default marker colour |
-| `Config.MarkerYTD` | string/false | Texture dictionary for custom markers |
-| `Config.InventoryMarker` | string/false | Texture override for inventory markers |
-| `Config.WardRobeMarker` | string/false | Texture override for wardrobe markers |
-| `Config.BossMenuMarker` | string/false | Texture override for boss menu markers |
-| `Config.Vehicle1Marker` | string/false | Texture override for garage retrieve marker |
-| `Config.Vehicle2Marker` | string/false | Texture override for garage deposit marker |
-| `Config.Helipad1Marker` | string/false | Texture override for helipad retrieve marker |
-| `Config.Helipad2Marker` | string/false | Texture override for helipad deposit marker |
+| `Config.InteractDistance` | number | Maximum interaction distance for prop targets |
 | `Config.IfNotGrades` | table | Fallback grade list when no grades are supplied |
 | `Config.CreateCommand` | string | Chat command to open the job creation UI (`makejob`) |
 | `Config.EditCommand` | string | Chat command to open the job edit UI (`editjob`) |
@@ -85,7 +73,7 @@ On every server start, `server/main.lua` runs `CREATE TABLE IF NOT EXISTS` for a
 Migrations applied:
 - `ALTER TABLE hposlovi_positions MODIFY COLUMN position_type varchar(50)` — ensures the column is not an ENUM
 - `ALTER TABLE hposlovi_vehicles ADD COLUMN vehicle_type varchar(10) DEFAULT 'car'` — adds vehicle type column
-- `ALTER TABLE hposlovi_jobs ADD COLUMN job_grades longtext DEFAULT NULL` — JSON field containing grade configuration for QB/QBox servers [NEW in v3.0.0]
+- Adds `job_grades` for QB/QBox, missing coordinates for legacy stash rows, and prop headings for positions and stashes.
 
 ### `hposlovi_jobs`
 | Column | Type | Description |
@@ -109,12 +97,12 @@ Migrations applied:
 |--------|------|-------------|
 | `id` | int | Auto-increment PK |
 | `job_name` | varchar(50) | FK → hposlovi_jobs |
-| `inventory_id` | varchar(50) | Numeric string index (`"1"`, `"2"`, …) |
+| `inventory_id` | varchar(50) | Stable stash ID. Existing numeric IDs are retained and new IDs are UUIDs. |
 | `label` | varchar(100) | Display name / stash label |
 | `slots` | int | ox_inventory stash slot count |
 | `max_weight` | int | ox_inventory stash weight limit |
 | `min_grade` | int | Minimum job grade required to access |
-| `x`, `y`, `z` | float | World position of the stash marker |
+| `x`, `y`, `z` | float | World position of the stash target |
 
 Stashes are registered as `ox_inventory` stashes with the key `{job_name}{inventory_id}` (e.g. `gsf1`).
 
@@ -169,7 +157,7 @@ Stashes are registered as `ox_inventory` stashes with the key `{job_name}{invent
 
 | Name | Target | Description |
 |------|--------|-------------|
-| `hPoslovi:client:refreshJobs` | `-1` (all) | Tells all clients to re-fetch job data and rebuild markers |
+| `hPoslovi:client:refreshJobs` | `-1` (all) | Tells all clients to re-fetch job data and rebuild ox_target interactions |
 | `hPoslovi:client:refreshVehicles` | `-1` (all) | Notifies clients that vehicle list changed |
 | `hPoslovi:client:openEditMenu` | `source` | Opens the job list (ox_lib context menu) for admin |
 | `hPoslovi:client:openCreateMenu` | `source` | Opens the create-job prompt (ox_lib input dialog) for admin |
@@ -180,33 +168,23 @@ Stashes are registered as `ox_inventory` stashes with the key `{job_name}{invent
 
 ### Marker System (`client/main.lua` — `CreateMarkers(data)`)
 
-Called on startup (after 2s) and on every `hPoslovi:client:refreshJobs` event.
+Runs when the resource or ox_target starts and on every `hPoslovi:client:refreshJobs` event.
+1. Removes the previous targets and client-local props.
+2. Rebuilds the interaction points from the persisted job, stash and position data.
+3. Streams the safe, locker, parking meter and laptop nearby and binds each prop to ox_target. Return points are sphere zones around garage and helipad spawn positions.
+4. Checks the current job or secondary group grade before showing or invoking an interaction.
 
-For each job in `data`:
-1. **Unregisters** all previous markers for that job.
-2. Waits 250ms for ox_lib to flush old points.
-3. **Registers** markers based on which positions exist:
-   - `bossmenu{job}` — permission-gated to job + boss grade
-   - `camerino{job}` — permission-gated to job, grade 0
-   - `garage1{job}` — permission-gated to job, grade 0 — opens `OpenGarage()` (car list)
-   - `garage2{job}` — deposit marker, deletes the vehicle the player is in
-   - `helipad1{job}` — permission-gated to job, grade 0 — opens `OpenHelipad()` (heli list)
-   - `helipad2{job}` — deposit marker, deletes the helicopter the player is in
-   - `inv_{job}_{idx}` — permission-gated to job + `min_grade` — opens ox_inventory stash
+### NUI callbacks
 
-### NUI Callbacks (`RegisterNUICallback`)
+The job editor uses `close`, `getCoords`, `addVehicle`, `deleteVehicle`, `getJobVehicles`, `getJobHeliVehicles`, `addHeliVehicle`, `saveJob` and `deleteJob`. The wardrobe, garage, helipad, job picker and create prompt use ox_lib.
 
-Used only by the job editor: `close`, `getCoords`, `addVehicle`, `deleteVehicle`, `getJobVehicles`, `getJobHeliVehicles`, `addHeliVehicle`, `saveJob`, `deleteJob`. The wardrobe, garage, helipad, job picker and create prompt are ox_lib menus handled entirely in Lua.
+### Key client functions
 
-### Key Client Functions
-
-- **`CreateMarkers(data)`** — Rebuilds all job markers from a full job data array.
-- **`OpenGarage(data, job)`** — Fetches `car` vehicles for the job and opens an ox_lib context menu of the vehicles the player's rank can take out.
-- **`OpenHelipad(data, job)`** — Fetches `heli` vehicles for the job and opens an ox_lib context menu of the helicopters the player's rank can take out.
-- **`SpawnJobVehicle(vehicleData, garageData)`** — Validates grade, spawn point, model, then spawns the car and warps the player.
-- **`SpawnJobHelicopter(vehicleData, helipadData)`** — Validates grade, spawn point, model, then spawns the helicopter and warps the player.
-- **`OpenMenu(label, job, isModifying, selected)`** — Opens the NUI creator/editor.
-- **`OpenWardrobe(job)`** — Opens the wardrobe ox_lib context menu (wear, change appearance, and for boss-grade members save/delete outfits).
+- **`CreateTargets(jobs)`** rebuilds ox_target interactions from the full job list.
+- **`OpenGarage(data, job)`** and **`OpenHelipad(data, job)`** open the relevant fleet menu.
+- **`SpawnJobVehicle(vehicleData, garageData, job)`** and **`SpawnJobHelicopter(vehicleData, helipadData, job)`** check the rank, model and spawn point, then spawn the vehicle.
+- **`OpenMenu(label, job, isModifying)`** opens the NUI editor.
+- **`OpenWardrobe(job)`** opens the job's wardrobe and outfit management options.
 
 ---
 

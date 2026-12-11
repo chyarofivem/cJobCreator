@@ -39,6 +39,22 @@ function Framework.GetPlayer(source)
     return nil
 end
 
+function Framework.GetGroupGrade(player, name)
+    local data = Framework.Type == 'esx' and player or player.PlayerData
+    if not data then return nil end
+
+    local function grade(group)
+        if not group or group.name ~= name then return nil end
+        local value = group.grade
+        return tonumber(type(value) == 'table' and value.level or value)
+    end
+
+    local primary = grade(data.job)
+    local secondary = grade(data.job2 or data.gang)
+    if primary and secondary then return math.max(primary, secondary) end
+    return primary or secondary
+end
+
 -- Normalize SetPlayerJob
 function Framework.SetPlayerJob(source, jobName, grade)
     local src = tonumber(source)
@@ -104,34 +120,48 @@ function Framework.CheckPerms(source)
     return false
 end
 
--- Dynamic runtime Job creation/update
-function Framework.CreateOrUpdateJob(jobName, jobLabel, grades, bossGrade)
-    DebugLog("Registering job: " .. jobName .. " with framework: " .. Framework.Type)
+function Framework.RegisterSociety(jobName, label)
+    if Framework.Type ~= 'esx' or GetResourceState('esx_society') ~= 'started' then return end
+    local hasExport, society = pcall(function() return exports.esx_society:GetSociety(jobName) end)
+    if hasExport and not society then
+        local account = 'society_' .. jobName
+        TriggerEvent('esx_society:registerSociety', jobName, label, account, account, account, { type = 'private' })
+    end
+end
 
+-- Include framework persistence in the same transaction as the job.
+function Framework.AddJobQueries(queries, jobName, jobLabel, grades)
     if Framework.Type == 'esx' then
-        -- Delete existing grades from ESX native tables
-        MySQL.Async.execute('DELETE FROM jobs WHERE name = @job', { ['@job'] = jobName })
-        MySQL.Async.execute('DELETE FROM job_grades WHERE job_name = @job', { ['@job'] = jobName })
-        
-        -- Insert new ones
-        for _, grade in pairs(grades) do 
-            MySQL.insert('INSERT IGNORE INTO jobs (name, label) VALUES (?, ?)', { jobName, jobLabel })
-            MySQL.prepare('INSERT INTO job_grades (job_name, grade, name, label, salary) VALUES (?, ?, ?, ?, ?)', {
-                jobName, grade.grade, grade.name, grade.label, grade.salary
-            })
+        queries[#queries + 1] = {
+            query = 'INSERT INTO jobs (name, label) VALUES (?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label)',
+            values = { jobName, jobLabel }
+        }
+        queries[#queries + 1] = {
+            query = 'DELETE FROM job_grades WHERE job_name = ?',
+            values = { jobName }
+        }
+        for _, grade in ipairs(grades) do
+            queries[#queries + 1] = {
+                query = 'INSERT INTO job_grades (job_name, grade, name, label, salary) VALUES (?, ?, ?, ?, ?)',
+                values = { jobName, grade.grade, grade.name, grade.label, grade.salary }
+            }
         end
-        
-        Wait(500)
+    else
+        queries[#queries + 1] = {
+            query = 'UPDATE hposlovi_jobs SET job_grades = ? WHERE job_name = ?',
+            values = { json.encode(grades), jobName }
+        }
+    end
+end
+
+function Framework.ApplyJob(jobName, jobLabel, grades, bossGrade)
+    if Framework.Type == 'esx' then
         ESX.RefreshJobs()
     elseif Framework.Type == 'qb' or Framework.Type == 'qbx' then
-        -- Update JSON column in our jobs table
-        local gradesJson = json.encode(grades)
-        MySQL.query.await('UPDATE hposlovi_jobs SET job_grades = ? WHERE job_name = ?', { gradesJson, jobName })
-
         -- Format for QB/QBox
         local qbGrades = {}
         for _, grade in pairs(grades) do
-            local isBossGrade = (tonumber(grade.grade) >= tonumber(bossGrade))
+            local isBossGrade = (tonumber(grade.grade) or 0) >= (tonumber(bossGrade) or 4)
             local gradeIndex = tonumber(grade.grade) or 0
 
             if Framework.Type == 'qbx' then
@@ -165,14 +195,14 @@ function Framework.CreateOrUpdateJob(jobName, jobLabel, grades, bossGrade)
     end
 end
 
--- Dynamic runtime Job deletion
-function Framework.DeleteJob(jobName)
-    DebugLog("Deleting job: " .. jobName .. " from framework: " .. Framework.Type)
+function Framework.AddDeleteJobQueries(queries, jobName)
+    if Framework.Type ~= 'esx' then return end
+    queries[#queries + 1] = { query = 'DELETE FROM job_grades WHERE job_name = ?', values = { jobName } }
+    queries[#queries + 1] = { query = 'DELETE FROM jobs WHERE name = ?', values = { jobName } }
+end
 
+function Framework.RemoveJob(jobName)
     if Framework.Type == 'esx' then
-        MySQL.Async.execute('DELETE FROM jobs WHERE name = @job', { ['@job'] = jobName })
-        MySQL.Async.execute('DELETE FROM job_grades WHERE job_name = @job', { ['@job'] = jobName })
-        Wait(500)
         ESX.RefreshJobs()
     elseif Framework.Type == 'qb' or Framework.Type == 'qbx' then
         if Framework.Type == 'qbx' then
@@ -205,7 +235,7 @@ function Framework.InitStartupJobs()
                     local grades = json.decode(job.job_grades)
                     if grades then
                         for _, grade in pairs(grades) do
-                            local isBossGrade = (tonumber(grade.grade) >= tonumber(bossGrade))
+                            local isBossGrade = (tonumber(grade.grade) or 0) >= (tonumber(bossGrade) or 4)
                             local gradeIndex = tonumber(grade.grade) or 0
                             if Framework.Type == 'qbx' then
                                 qbGrades[gradeIndex] = {
@@ -227,7 +257,7 @@ function Framework.InitStartupJobs()
                 -- Fallback if no grades defined
                 if not next(qbGrades) then
                     for _, grade in ipairs(Config.IfNotGrades) do
-                        local isBossGrade = (tonumber(grade.grade) >= tonumber(bossGrade))
+                        local isBossGrade = (tonumber(grade.grade) or 0) >= (tonumber(bossGrade) or 4)
                         local gradeIndex = tonumber(grade.grade) or 0
                         if Framework.Type == 'qbx' then
                             qbGrades[gradeIndex] = {

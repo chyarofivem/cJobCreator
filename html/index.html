@@ -5,11 +5,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Job creator</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/style.css">
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="vendor/jquery-3.6.0.min.js"></script>
 </head>
 
 <body>
@@ -22,7 +19,8 @@
                     <div class="sidebar-title" id="sidebar-title" data-translate="ui_create_job">Create job</div>
                     <div class="sidebar-sub mono" id="sidebar-sub"></div>
                 </div>
-                <nav class="nav" aria-label="Job sections">
+                <nav class="nav" aria-label="Job sections" data-aria-key="ui_job_sections">
+                    <span class="nav-pill" aria-hidden="true"></span>
                     <button type="button" class="nav-row active" data-tab="general">
                         <i data-icon="settings"></i>
                         <span class="nav-label" data-translate="ui_nav_general">General</span>
@@ -54,7 +52,7 @@
             <div class="main">
                 <!-- Slim top bar (below 1024px only) -->
                 <header class="topbar">
-                    <button type="button" class="icon-btn" id="menu-btn" data-icon-btn="menu"
+                    <button type="button" class="icon-btn" id="menu-btn" aria-controls="sidebar" aria-expanded="false" data-icon-btn="menu"
                         data-tip-key="ui_open_menu" data-tip="Open menu"></button>
                     <div class="topbar-title" id="topbar-title"></div>
                     <button type="button" class="icon-btn" data-close-ui data-icon-btn="x"
@@ -79,7 +77,7 @@
 
                         <!-- CREATOR: GENERAL -->
                         <section class="view" id="tab-general" data-title-key="ui_nav_general" data-title="General"
-                            data-sub-key="ui_general_sub" data-sub="Name, boss menu access and marker positions.">
+                            data-sub-key="ui_general_sub" data-sub="Name, boss menu access and interaction points.">
                             <div class="split split--even">
                                 <div class="card">
                                     <div class="card-head">
@@ -99,7 +97,7 @@
                                         </div>
                                         <div class="field field--short">
                                             <label class="label" for="boss-grade" data-translate="ui_boss_rank">Boss menu from rank</label>
-                                            <input class="input num" type="number" id="boss-grade" value="4" min="0">
+                                            <input class="input num" type="number" id="boss-grade" value="3" min="0">
                                             <p class="helper" data-translate="ui_boss_rank_help">Members at this rank or higher can open the boss menu and manage outfits.</p>
                                         </div>
                                     </div>
@@ -108,7 +106,7 @@
                                 <div class="card">
                                     <div class="card-head">
                                         <h2 class="card-title" data-translate="ui_positions">Positions</h2>
-                                        <p class="card-desc" data-translate="ui_positions_help">Stand where the marker should go, then use your position.</p>
+                                        <p class="card-desc" data-translate="ui_positions_help">Stand where the prop should go, then use your position.</p>
                                     </div>
                                     <div class="pos-list" data-positions="bossmenu,wardrobe"></div>
                                 </div>

@@ -1,4 +1,5 @@
 lib.locale(Config.Locale)
+local defaultBossGrade = (Config.IfNotGrades[#Config.IfNotGrades] or {}).grade or 3
 
 -- Helper function for debug logging
 local function DebugLog(message)
@@ -7,9 +8,7 @@ local function DebugLog(message)
     end
 end
 
-local old = nil
 local datafaz = {} 
-local isModifying = false 
 local AllJobsData = nil
 
 exports('HasBossMenu', function(jobName)
@@ -21,22 +20,6 @@ exports('HasBossMenu', function(jobName)
     end
     return false
 end)
-
--- HELPER: Hex to RGB Converter
-local function HexToRGB(hex)
-    hex = hex:gsub("#", "")
-    return {
-        r = tonumber("0x"..hex:sub(1,2)) or 255,
-        g = tonumber("0x"..hex:sub(3,4)) or 255,
-        b = tonumber("0x"..hex:sub(5,6)) or 255
-    }
-end
-
--- HELPER: Check Permissions
-local function CanAccessGroup(myGrade, requiredGrade)
-    if not requiredGrade then return true end
-    return myGrade >= (tonumber(requiredGrade) or 0)
-end
 
 -- HELPER: Get Locales Table for NUI Translation
 local function GetLocalesTable()
@@ -67,13 +50,6 @@ local function SortedOutfitNames(outfits)
     end
     table.sort(names, function(a, b) return a:lower() < b:lower() end)
     return names
-end
-
--- HELPER: Close one of our context menus (used when walking away from a marker)
-local function HideMenu(menuId)
-    if lib.getOpenContextMenu() == menuId then
-        lib.hideContext(false)
-    end
 end
 
 local function WearOutfit(outfitName, outfitData)
@@ -112,7 +88,8 @@ local function ConfirmDeleteOutfit(job, outfitName)
     local answer = lib.alertDialog({
         header = locale('ui_delete_outfit_title', outfitName),
         content = locale('ui_delete_outfit_body'),
-        centered = true,
+        size = 'xs',
+        centered = false,
         cancel = true,
         labels = { confirm = locale('ui_delete_outfit'), cancel = locale('ui_cancel') }
     })
@@ -123,7 +100,8 @@ end
 
 -- WARDROBE FUNCTION - ILLENIUM APPEARANCE + OX_LIB CONTEXT MENU
 function OpenWardrobe(job)
-    local jobName, jobGrade = Framework.GetPlayerJob()
+    local jobGrade = Framework.GetGroupGrade(job)
+    if not jobGrade then return end
 
     -- Get boss grade for this job from database via callback
     lib.callback('hPoslovi:server:getBossGrade', false, function(bossGrade)
@@ -210,8 +188,9 @@ function OpenWardrobe(job)
 end
 
 -- HELPER: Context menu of the vehicles a player's rank can take out
-local function ShowVehicleMenu(menuId, title, vehicles, icon, emptyText, onPick)
-    local _, jobGrade = Framework.GetPlayerJob()
+local function ShowVehicleMenu(menuId, title, vehicles, icon, emptyText, job, onPick)
+    local jobGrade = Framework.GetGroupGrade(job)
+    if not jobGrade then return end
     local options = {}
 
     for _, vehicle in ipairs(vehicles or {}) do
@@ -270,15 +249,16 @@ function OpenGarage(data, job)
 
     -- Load car vehicles from database (car type only)
     lib.callback('hPoslovi:server:getJobVehicles', false, function(vehicles)
-        ShowVehicleMenu(GARAGE_MENU, locale('ui_nav_garage'), vehicles, 'car', locale('ui_no_vehicles_rank'), function(vehicle)
-            SpawnJobVehicle(vehicle, jobData.garage)
+        ShowVehicleMenu(GARAGE_MENU, locale('ui_nav_garage'), vehicles, 'car', locale('ui_no_vehicles_rank'), job, function(vehicle)
+            SpawnJobVehicle(vehicle, jobData.garage, job)
         end)
     end, job, 'car')
 end
 
 -- SPAWN VEHICLE FUNCTION - DATABASE VERSION
-function SpawnJobVehicle(vehicleData, garageData)
-    local jobName, jobGrade = Framework.GetPlayerJob()
+function SpawnJobVehicle(vehicleData, garageData, job)
+    local jobGrade = Framework.GetGroupGrade(job)
+    if not jobGrade then return end
     
     -- Support both old format (args) and new database format
     local args = vehicleData.args or vehicleData
@@ -379,7 +359,7 @@ function SpawnJobVehicle(vehicleData, garageData)
     end
 
     -- Handle Mods (supports both formats)
-    local fullkit = vehicleData.fullkit == 1 or args.fullkit
+    local fullkit = args.fullkit == true or tonumber(args.fullkit) == 1
     if fullkit then
         SetVehicleModKit(vehicle, 0)
         SetVehicleMod(vehicle, 11, 3, false) -- Engine
@@ -422,15 +402,16 @@ function OpenHelipad(data, job)
 
     -- Load helicopter vehicles from database (heli type only)
     lib.callback('hPoslovi:server:getJobVehicles', false, function(vehicles)
-        ShowVehicleMenu(HELIPAD_MENU, locale('ui_nav_helipad'), vehicles, 'helicopter', locale('ui_no_helicopters_rank'), function(vehicle)
-            SpawnJobHelicopter(vehicle, jobData.helipad)
+        ShowVehicleMenu(HELIPAD_MENU, locale('ui_nav_helipad'), vehicles, 'helicopter', locale('ui_no_helicopters_rank'), job, function(vehicle)
+            SpawnJobHelicopter(vehicle, jobData.helipad, job)
         end)
     end, job, 'heli')
 end
 
 -- SPAWN HELICOPTER FUNCTION
-function SpawnJobHelicopter(vehicleData, helipadData)
-    local jobName, jobGrade = Framework.GetPlayerJob()
+function SpawnJobHelicopter(vehicleData, helipadData, job)
+    local jobGrade = Framework.GetGroupGrade(job)
+    if not jobGrade then return end
     
     local args = vehicleData.args or vehicleData
     local gradoJob = tonumber(args.grado or args.min_grade) or 0
@@ -449,6 +430,11 @@ function SpawnJobHelicopter(vehicleData, helipadData)
 
     local spawnCoords = vector3(helipadData.pos2.x, helipadData.pos2.y, helipadData.pos2.z)
     local heading = helipadData.heading or 0.0
+
+    if not Framework.IsSpawnPointClear(spawnCoords, 5.0) then
+        Framework.Notify(locale('placeoccupat'))
+        return
+    end
 
     -- Model validation
     local model = args.model or vehicleData.model
@@ -523,7 +509,7 @@ function SpawnJobHelicopter(vehicleData, helipadData)
     end
 
     -- Handle Mods
-    local fullkit = vehicleData.fullkit == 1 or args.fullkit
+    local fullkit = args.fullkit == true or tonumber(args.fullkit) == 1
     if fullkit then
         SetVehicleModKit(vehicle, 0)
         SetVehicleMod(vehicle, 11, 3, false)
@@ -540,16 +526,14 @@ function SpawnJobHelicopter(vehicleData, helipadData)
     Framework.Notify(locale('vehspawned'))
 end
 
-function OpenMenu(label, job, modifica, selezionata)
-    isModifying = modifica
+function OpenMenu(label, job, modifica)
     
     if modifica then 
         DebugLog('Loading job data from database: ' .. job)
         lib.callback('hPoslovi:server:getAllJobs', false, function(data)
-            for k,v in pairs(data) do 
+            for _, v in pairs(data or {}) do
                 if v.job == job then 
                     datafaz = v
-                    old = k
                     if not datafaz.garage then
                         datafaz.garage = { veicoli = {} }
                     end
@@ -561,6 +545,7 @@ function OpenMenu(label, job, modifica, selezionata)
                         isModifying = true,
                         data = datafaz,
                         locales = GetLocalesTable(),
+                        language = Config.Locale,
                         accent = Config.AccentColor
                     })
                     break
@@ -571,7 +556,7 @@ function OpenMenu(label, job, modifica, selezionata)
         datafaz = {
             job = job,
             label = label,
-            bossmenu = {},
+            bossmenu = { gradoboss = defaultBossGrade },
             garage = {},
             inv = {},
             gradi = {}
@@ -584,6 +569,7 @@ function OpenMenu(label, job, modifica, selezionata)
             isModifying = false,
             data = datafaz,
             locales = GetLocalesTable(),
+            language = Config.Locale,
             accent = Config.AccentColor
         })
     end
@@ -604,18 +590,26 @@ RegisterNUICallback('getCoords', function(data, cb)
     cb({ x = coords.x, y = coords.y, z = coords.z, heading = heading })
 end)
 
+local function CommitNuiChange(callback, cb, ...)
+    lib.callback(callback, false, function(result)
+        cb(result or { ok = false })
+    end, ...)
+end
+
 RegisterNUICallback('addVehicle', function(data, cb)
     if data and data.job and data.vehicle then
-        TriggerServerEvent('hPoslovi:server:addVehicle', data.job, data.vehicle)
+        CommitNuiChange('hPoslovi:server:addVehicle', cb, data.job, data.vehicle)
+    else
+        cb({ ok = false })
     end
-    cb('ok')
 end)
 
 RegisterNUICallback('deleteVehicle', function(data, cb)
     if data and data.id and data.job then
-        TriggerServerEvent('hPoslovi:server:deleteVehicle', data.id, data.job)
+        CommitNuiChange('hPoslovi:server:deleteVehicle', cb, data.id, data.job)
+    else
+        cb({ ok = false })
     end
-    cb('ok')
 end)
 
 RegisterNUICallback('getJobVehicles', function(data, cb)
@@ -641,27 +635,26 @@ end)
 RegisterNUICallback('addHeliVehicle', function(data, cb)
     if data and data.job and data.vehicle then
         data.vehicle.vehicle_type = 'heli'
-        TriggerServerEvent('hPoslovi:server:addVehicle', data.job, data.vehicle)
+        CommitNuiChange('hPoslovi:server:addVehicle', cb, data.job, data.vehicle)
+    else
+        cb({ ok = false })
     end
-    cb('ok')
 end)
 
 RegisterNUICallback('saveJob', function(data, cb)
     if data and data.data then
-        -- Set defaults if no grades provided
-        if #data.data.gradi == 0 then
-            data.data.gradi = Config.IfNotGrades
-        end
-        TriggerServerEvent('hPoslovi:server:createOrUpdateJob', data.data, data.isModifying)
+        CommitNuiChange('hPoslovi:server:saveJob', cb, data.data, data.isModifying)
+    else
+        cb({ ok = false })
     end
-    cb('ok')
 end)
 
 RegisterNUICallback('deleteJob', function(data, cb)
     if data and data.job then
-        TriggerServerEvent('hPoslovi:server:deleteJob', data.job)
+        CommitNuiChange('hPoslovi:server:deleteJob', cb, data.job)
+    else
+        cb({ ok = false })
     end
-    cb('ok')
 end)
 
 -- EVENTS
@@ -686,7 +679,7 @@ RegisterNetEvent('hPoslovi:client:openEditMenu', function()
                 icon = 'briefcase',
                 arrow = true,
                 onSelect = function()
-                    OpenMenu('', v.job, true, nil)
+                    OpenMenu('', v.job, true)
                 end
             }
         end
@@ -714,257 +707,103 @@ RegisterNetEvent('hPoslovi:client:openCreateMenu', function()
         return
     end
 
-    OpenMenu(label, name, false, nil)
+    OpenMenu(label, name, false)
 end)
 
-RegisterNetEvent('hPoslovi:client:refreshJobs', function()
-    DebugLog('Refreshing markers from database...')
-    Wait(500)
-    lib.callback('hPoslovi:server:getAllJobs', false, function(data)
-        if data then
-            CreateMarkers(data)
-        end
-    end)
-end)
+local function ReturnVehicle()
+    local ped = PlayerPedId()
+    local vehicle = GetVehiclePedIsIn(ped, false)
+    if vehicle == 0 or GetPedInVehicleSeat(vehicle, -1) ~= ped then return end
 
-CreateThread(function()
-    Wait(2000) -- Wait for server to load
-    DebugLog('Loading markers from database...')
-    lib.callback('hPoslovi:server:getAllJobs', false, function(data)
-        if data then
-            CreateMarkers(data)
-        else
-            DebugLog('No jobs found in database')
-        end
-    end)
-end)
-
--- Track registered inventory marker names per job so we can clean them up on refresh
-local registeredInvMarkers = {}
-
-function CreateMarkers(data)
-    if not data then 
-        DebugLog('ERROR: CreateMarkers called with nil data')
-        return 
+    Framework.DeleteVehicle(vehicle)
+    if not DoesEntityExist(vehicle) then
+        Framework.Notify(locale('vehdeposited'))
     end
-    AllJobsData = data
-    
-    DebugLog('Creating markers for ' .. #data .. ' jobs')
-    
-    for k,v in pairs(data) do
-        DebugLog('Processing job: ' .. (v.job or 'unknown'))
-        
-        -- Unregister standard markers
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'bossmenu'..v.job)
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'camerino'..v.job)
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'garage1'..v.job)
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'garage2'..v.job)
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'helipad1'..v.job)
-        TriggerEvent('ox_gridsystem:unregisterMarker', 'helipad2'..v.job)
-
-        -- Unregister ALL previously registered inventory markers for this job
-        if registeredInvMarkers[v.job] then
-            for _, invName in ipairs(registeredInvMarkers[v.job]) do
-                TriggerEvent('ox_gridsystem:unregisterMarker', invName)
-            end
-            registeredInvMarkers[v.job] = nil
-        end
-
-        -- Also unregister by current inv keys in case they changed
-        if v.inv then
-            for a, b in pairs(v.inv) do
-                if a and b.pos then
-                    TriggerEvent('ox_gridsystem:unregisterMarker', 'inv_'..v.job..'_'..a)
-                end
-            end
-        end
-
-        Wait(250)
-
-        -- Register New
-        if v.bossmenu and v.bossmenu.pos then
-            DebugLog('Registering boss menu marker for ' .. v.job)
-            TriggerEvent('ox_gridsystem:registerMarker', {
-                name = 'bossmenu'..v.job,
-                pos = vector3(v.bossmenu.pos.x, v.bossmenu.pos.y, v.bossmenu.pos.z),
-                size = Config.MarkerSize,
-                scale = Config.MarkerSize,
-                type = Config.MarkerType,
-                drawDistance = Config.MarkerDrawDistance,
-                interactDistance = Config.InteractDistance,
-                color = Config.MarkerColor,
-                msg = locale('textuibossmenu'),
-                permission = v.job,
-                jobGrade = v.bossmenu.gradoboss,
-                texture = Config.BossMenuMarker,  
-                textureDict = Config.MarkerYTD,
-                action = function()
-                    Framework.OpenBossMenu(v.job)
-                end
-            })
-        end
-
-        if v.inv then
-            registeredInvMarkers[v.job] = registeredInvMarkers[v.job] or {}
-            for a,b in pairs(v.inv) do
-                if a and b.pos then
-                    local markerName = 'inv_'..v.job..'_'..a
-                    table.insert(registeredInvMarkers[v.job], markerName)
-                    DebugLog('Registering inventory marker ' .. tostring(a) .. ' for ' .. v.job)
-                    TriggerEvent('ox_gridsystem:registerMarker', {
-                        name = markerName,
-                        pos = vector3(b.pos.x, b.pos.y, b.pos.z),
-                        size = Config.MarkerSize,
-                        scale = Config.MarkerSize,
-                        type = Config.MarkerType,
-                        drawDistance = math.max(Config.MarkerDrawDistance, 8),
-                        interactDistance = Config.InteractDistance,
-                        color = Config.MarkerColor,
-                        msg = locale('textuideposito'),
-                        permission = v.job,
-                        jobGrade = tonumber(b.grado),
-                        texture = Config.InventoryMarker,  
-                        textureDict = Config.MarkerYTD,
-                        action = function()
-                            exports.ox_inventory:openInventory('stash', v.job..a)
-                        end
-                    })
-                end
-            end
-        end
-
-        if v.camerino then
-            DebugLog('Registering wardrobe marker for ' .. v.job)
-            TriggerEvent('ox_gridsystem:registerMarker', {
-                name = 'camerino'..v.job,
-                pos = vector3(v.camerino.x, v.camerino.y, v.camerino.z),
-                size = Config.MarkerSize,
-                scale = Config.MarkerSize,
-                type = Config.MarkerType,
-                drawDistance = Config.MarkerDrawDistance,
-                interactDistance = Config.InteractDistance,
-                color = Config.MarkerColor,
-                msg = locale('textuiwardrobe'),
-                permission = v.job,
-                jobGrade = 0,
-                texture = Config.WardRobeMarker,  
-                textureDict = Config.MarkerYTD,
-                action = function()
-                    OpenWardrobe(v.job)
-                end,
-                onExit = function()
-                    HideMenu(WARDROBE_MENU)
-                    HideMenu(WARDROBE_DELETE_MENU)
-                end
-            })
-        end
-
-        if v.garage and v.garage.pos1 then
-            DebugLog('Registering garage markers for ' .. v.job)
-            TriggerEvent('ox_gridsystem:registerMarker', {
-                name = 'garage1'..v.job,
-                pos = vector3(v.garage.pos1.x, v.garage.pos1.y, v.garage.pos1.z),
-                size = Config.MarkerSize,
-                scale = Config.MarkerSize,
-                type = Config.MarkerType,
-                drawDistance = Config.MarkerDrawDistance,
-                interactDistance = Config.InteractDistance,
-                color = Config.MarkerColor,
-                msg = locale('texuigarage1'),
-                permission = v.job,
-                jobGrade = 0,
-                texture = Config.Vehicle1Marker,  
-                textureDict = Config.MarkerYTD,
-                action = function()
-                    OpenGarage(data, v.job)
-                end,
-                onExit = function()
-                    HideMenu(GARAGE_MENU)
-                end
-            })
-            
-            if v.garage.pos2 then
-                TriggerEvent('ox_gridsystem:registerMarker', {
-                    name = 'garage2'..v.job,
-                    pos = vector3(v.garage.pos2.x, v.garage.pos2.y, v.garage.pos2.z),
-                    size = Config.MarkerSize,
-                    scale = Config.MarkerSize,
-                    type = Config.MarkerType,
-                    drawDistance = Config.MarkerDrawDistance,
-                    interactDistance = Config.InteractDistance,
-                    color = Config.MarkerColor,
-                    msg = locale('texuigarage2'),
-                    permission = v.job,
-                    jobGrade = 0,
-                    texture = Config.Vehicle2Marker,  
-                    textureDict = Config.MarkerYTD,
-                    action = function()
-                        if IsPedInAnyVehicle(PlayerPedId()) then
-                            Framework.DeleteVehicle(GetVehiclePedIsIn(PlayerPedId()))
-                            Framework.Notify(locale('vehdeposited'))
-                        else
-                            Framework.Notify(locale('notveh'))
-                        end
-                    end
-                })
-            end
-        end
-
-        -- HELIPAD MARKERS
-        if v.helipad and v.helipad.pos1 then
-            DebugLog('Registering helipad markers for ' .. v.job)
-            TriggerEvent('ox_gridsystem:registerMarker', {
-                name = 'helipad1'..v.job,
-                pos = vector3(v.helipad.pos1.x, v.helipad.pos1.y, v.helipad.pos1.z),
-                size = Config.MarkerSize,
-                scale = Config.MarkerSize,
-                type = Config.MarkerType,
-                drawDistance = Config.MarkerDrawDistance,
-                interactDistance = Config.InteractDistance,
-                color = Config.MarkerColor,
-                msg = locale('texuihelipad1'),
-                permission = v.job,
-                jobGrade = 0,
-                texture = Config.Helipad1Marker,
-                textureDict = Config.MarkerYTD,
-                action = function()
-                    OpenHelipad(data, v.job)
-                end,
-                onExit = function()
-                    HideMenu(HELIPAD_MENU)
-                end
-            })
-            
-            if v.helipad.pos2 then
-                TriggerEvent('ox_gridsystem:registerMarker', {
-                    name = 'helipad2'..v.job,
-                    pos = vector3(v.helipad.pos2.x, v.helipad.pos2.y, v.helipad.pos2.z),
-                    size = Config.MarkerSize,
-                    scale = Config.MarkerSize,
-                    type = Config.MarkerType,
-                    drawDistance = Config.MarkerDrawDistance,
-                    interactDistance = Config.InteractDistance,
-                    color = Config.MarkerColor,
-                    msg = locale('texuihelipad2'),
-                    permission = v.job,
-                    jobGrade = 0,
-                    texture = Config.Helipad2Marker,
-                    textureDict = Config.MarkerYTD,
-                    action = function()
-                        if IsPedInAnyVehicle(PlayerPedId()) then
-                            Framework.DeleteVehicle(GetVehiclePedIsIn(PlayerPedId()))
-                            Framework.Notify(locale('vehdeposited'))
-                        else
-                            Framework.Notify(locale('notveh'))
-                        end
-                    end
-                })
-            end
-        end
-    end
-    
-    DebugLog('Marker creation complete')
 end
+
+local function IsDriving()
+    local ped = PlayerPedId()
+    local vehicle = GetVehiclePedIsIn(ped, false)
+    return vehicle ~= 0 and GetPedInVehicleSeat(vehicle, -1) == ped
+end
+
+local function CreateTargets(jobs)
+    AllJobsData = jobs
+    local points = {}
+
+    for _, job in pairs(jobs) do
+        local name = job.job
+        local function add(kind, pos, label, icon, grade, action, storageId)
+            if type(pos) ~= 'table' or not pos.x or not pos.y or not pos.z then return end
+            points[#points + 1] = {
+                name = ('cJobCreator:%s:%s:%s'):format(name, kind, storageId or ''),
+                kind = kind,
+                pos = pos,
+                label = label,
+                icon = icon,
+                job = name,
+                grade = tonumber(grade) or 0,
+                canInteract = kind == 'returnVehicle' and IsDriving or nil,
+                action = action
+            }
+        end
+
+        local boss = job.bossmenu
+        if boss then
+            add('boss', boss.pos, locale('textuibossmenu'), 'fa-solid fa-laptop', boss.gradoboss, function()
+                Framework.OpenBossMenu(name)
+            end)
+        end
+
+        for index, inventory in pairs(job.inv or {}) do
+            local id = inventory.id or tostring(index)
+            add('storage', inventory.pos, inventory.label or locale('textuideposito'), 'fa-solid fa-vault',
+                inventory.grado, function()
+                    exports.ox_inventory:openInventory('stash', name .. id)
+                end, id)
+        end
+
+        add('wardrobe', job.camerino, locale('textuiwardrobe'), 'fa-solid fa-shirt', 0, function()
+            OpenWardrobe(name)
+        end)
+
+        local garage = job.garage
+        if garage and garage.pos1 then
+            add('parking', garage.pos1, locale('texuigarage1'), 'fa-solid fa-car', 0, function()
+                OpenGarage(jobs, name)
+            end)
+            add('returnVehicle', garage.pos2, locale('texuigarage2'), 'fa-solid fa-square-parking', 0, ReturnVehicle, 'garage')
+        end
+
+        local helipad = job.helipad
+        if helipad and helipad.pos1 then
+            add('parking', helipad.pos1, locale('texuihelipad1'), 'fa-solid fa-helicopter', 0, function()
+                OpenHelipad(jobs, name)
+            end, 'helipad')
+            add('returnVehicle', helipad.pos2, locale('texuihelipad2'), 'fa-solid fa-square-parking', 0, ReturnVehicle, 'helipad')
+        end
+    end
+
+    JobTargets.Replace(points)
+end
+
+local refreshId = 0
+local function RefreshTargets()
+    refreshId = refreshId + 1
+    local request = refreshId
+    lib.callback('hPoslovi:server:getAllJobs', false, function(jobs)
+        if request == refreshId and jobs then
+            CreateTargets(jobs)
+        end
+    end)
+end
+
+RegisterNetEvent('hPoslovi:client:refreshJobs', RefreshTargets)
+AddEventHandler('onClientResourceStart', function(resource)
+    if resource == GetCurrentResourceName() or resource == 'ox_target' then
+        RefreshTargets()
+    end
+end)
 
 -- Refresh vehicle list when updated
 RegisterNetEvent('hPoslovi:client:refreshVehicles', function(jobName)

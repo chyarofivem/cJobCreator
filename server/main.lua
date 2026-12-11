@@ -1,13 +1,66 @@
 lib.locale(Config.Locale)
+local defaultBossGrade = (Config.IfNotGrades[#Config.IfNotGrades] or {}).grade or 3
 lib.versionCheck('chyarofivem/cJobCreator')
 
 local jobOutfits = {}
+local registeredStashes = {}
 local dbInitialized = false
 
 -- Helper function for debug logging
 local function DebugLog(message)
     if Config.Debug then
         print('[hPoslovi DEBUG] ' .. message)
+    end
+end
+
+local function RegisterStash(jobName, stash, legacyPos, disabled)
+    local pos = stash.x and stash.y and stash.z and vector3(stash.x, stash.y, stash.z) or legacyPos
+    exports.ox_inventory:RegisterStash(jobName .. stash.inventory_id, stash.label, tonumber(stash.slots),
+        tonumber(stash.max_weight), false, disabled and {} or { [jobName] = tonumber(stash.min_grade) or 0 }, pos)
+end
+
+local function RegisterJobStashes(jobName)
+    local stashes = MySQL.query.await([[
+        SELECT i.*, p.x AS legacy_x, p.y AS legacy_y, p.z AS legacy_z
+        FROM hposlovi_inventories i
+        LEFT JOIN hposlovi_positions p ON p.job_name = i.job_name
+            AND p.position_type = 'inventory' AND p.position_id = i.inventory_id
+        WHERE i.job_name = ?
+    ]], { jobName })
+    local current = {}
+    for _, stash in ipairs(stashes) do
+        current[stash.inventory_id] = stash
+        local legacyPos = stash.legacy_x and vector3(stash.legacy_x, stash.legacy_y, stash.legacy_z) or nil
+        RegisterStash(jobName, stash, legacyPos)
+    end
+
+    for id, stash in pairs(registeredStashes[jobName] or {}) do
+        if not current[id] then RegisterStash(jobName, stash, nil, true) end
+    end
+    registeredStashes[jobName] = next(current) and current or nil
+end
+
+local function RegisterBossSocieties()
+    if Framework.Type ~= 'esx' or GetResourceState('esx_society') ~= 'started' then return end
+    local jobs = MySQL.query.await([[
+        SELECT DISTINCT j.job_name, j.job_label
+        FROM hposlovi_jobs j
+        JOIN hposlovi_positions p ON p.job_name = j.job_name AND p.position_type = 'bossmenu'
+    ]])
+    for _, job in ipairs(jobs) do Framework.RegisterSociety(job.job_name, job.job_label) end
+end
+
+AddEventHandler('onResourceStart', function(resource)
+    if resource == 'esx_society' and dbInitialized then RegisterBossSocieties() end
+end)
+
+local function EnsureColumn(tableName, column, definition)
+    local exists = MySQL.scalar.await([[
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+    ]], { tableName, column })
+    if tonumber(exists) == 0 then
+        MySQL.query.await(('ALTER TABLE `%s` ADD COLUMN `%s` %s'):format(tableName, column, definition))
     end
 end
 
@@ -25,6 +78,7 @@ MySQL.ready(function()
             `job_name`    varchar(50)  NOT NULL UNIQUE,
             `job_label`   varchar(100) NOT NULL,
             `created_at`  timestamp    DEFAULT CURRENT_TIMESTAMP,
+            `job_grades`  longtext     DEFAULT NULL,
             PRIMARY KEY (`id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ]], {})
@@ -59,6 +113,7 @@ MySQL.ready(function()
             `x`            float        DEFAULT NULL,
             `y`            float        DEFAULT NULL,
             `z`            float        DEFAULT NULL,
+            `heading`      float        DEFAULT NULL,
             PRIMARY KEY (`id`),
             KEY `job_name` (`job_name`),
             CONSTRAINT `fk_inventories_job` FOREIGN KEY (`job_name`)
@@ -101,26 +156,21 @@ MySQL.ready(function()
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ]], {})
 
-    MySQL.query.await([[
-        ALTER TABLE `hposlovi_positions`
-        MODIFY COLUMN `position_type` varchar(50) NOT NULL
-    ]], {})
+    local positionType = MySQL.scalar.await([[
+        SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'hposlovi_positions' AND COLUMN_NAME = 'position_type'
+    ]])
+    if positionType ~= 'varchar(50)' then
+        MySQL.query.await('ALTER TABLE hposlovi_positions MODIFY COLUMN position_type varchar(50) NOT NULL')
+    end
 
-    pcall(function()
-        MySQL.query.await([[
-            ALTER TABLE `hposlovi_vehicles`
-            ADD COLUMN `vehicle_type` varchar(10) NOT NULL DEFAULT 'car'
-        ]], {})
-    end)
-
-    -- Add job_grades column to hposlovi_jobs if it doesn't exist yet (migration)
-    pcall(function()
-        MySQL.query.await([[
-            ALTER TABLE `hposlovi_jobs`
-            ADD COLUMN `job_grades` longtext DEFAULT NULL
-        ]], {})
-        DebugLog("Checked for job_grades column in hposlovi_jobs table.")
-    end)
+    EnsureColumn('hposlovi_positions', 'heading', 'float DEFAULT NULL')
+    EnsureColumn('hposlovi_inventories', 'x', 'float DEFAULT NULL')
+    EnsureColumn('hposlovi_inventories', 'y', 'float DEFAULT NULL')
+    EnsureColumn('hposlovi_inventories', 'z', 'float DEFAULT NULL')
+    EnsureColumn('hposlovi_inventories', 'heading', 'float DEFAULT NULL')
+    EnsureColumn('hposlovi_jobs', 'job_grades', 'longtext DEFAULT NULL')
+    EnsureColumn('hposlovi_vehicles', 'vehicle_type', "varchar(10) NOT NULL DEFAULT 'car'")
 
     print('[hPoslovi] Schema bootstrap complete.')
 
@@ -132,15 +182,8 @@ MySQL.ready(function()
         for _, job in ipairs(jobs) do
             DebugLog('Loading inventories for: ' .. job.job_name)
             
-            -- Register inventories
-            local inventories = MySQL.query.await('SELECT * FROM hposlovi_inventories WHERE job_name = ?', {job.job_name})
-            if inventories then
-                for _, inv in ipairs(inventories) do
-                    exports.ox_inventory:RegisterStash(job.job_name .. inv.inventory_id, inv.label, tonumber(inv.slots), inv.max_weight, false)
-                    DebugLog('Registered stash: ' .. job.job_name .. inv.inventory_id)
-                end
-            end
-            
+            RegisterJobStashes(job.job_name)
+
             -- Load outfits into memory
             jobOutfits[job.job_name] = {}
             local outfits = MySQL.query.await('SELECT * FROM hposlovi_outfits WHERE job_name = ?', {job.job_name})
@@ -155,6 +198,7 @@ MySQL.ready(function()
     
     -- Register jobs dynamically in framework memory
     Framework.InitStartupJobs()
+    RegisterBossSocieties()
     
     dbInitialized = true
     print('[hPoslovi] Database initialization complete!')
@@ -173,6 +217,23 @@ lib.callback.register('hPoslovi:server:getBossGrade', function(source, jobName)
         return extra.boss_grade or 0
     end
     return nil
+end)
+
+-- Only show native ESX account actions for existing shared accounts.
+lib.callback.register('hPoslovi:server:getBossOptions', function(source, jobName)
+    local player = Framework.GetPlayer(source)
+    if not player or not Framework.GetGroupGrade(player, jobName) then return nil end
+
+    local hasExport, society = pcall(function() return exports.esx_society:GetSociety(jobName) end)
+    if not hasExport then return { wash = false } end
+
+    local hasAccount = false
+    if society and society.account and GetResourceState('esx_addonaccount') == 'started' then
+        TriggerEvent('esx_addonaccount:getSharedAccount', society.account, function(account)
+            hasAccount = account ~= nil and account ~= false
+        end)
+    end
+    return { wash = false, checkBal = hasAccount, withdraw = hasAccount, deposit = hasAccount }
 end)
 
 -- Get garage_retrieve position for a job
@@ -208,14 +269,8 @@ RegisterNetEvent('hPoslovi:server:saveJobOutfit', function(jobName, outfitName, 
     local xPlayer = Framework.GetPlayer(source)
     if not xPlayer then return end
     
-    local pJobName, pJobGrade = nil, nil
-    if Framework.Type == 'esx' then
-        pJobName, pJobGrade = xPlayer.job.name, xPlayer.job.grade
-    elseif Framework.Type == 'qb' or Framework.Type == 'qbx' then
-        pJobName, pJobGrade = xPlayer.PlayerData.job.name, xPlayer.PlayerData.job.grade.level
-    end
-
-    if pJobName ~= jobName then
+    local pJobGrade = Framework.GetGroupGrade(xPlayer, jobName)
+    if not pJobGrade then
         Framework.Notify(source, locale('not_part_of_job'))
         return
     end
@@ -252,14 +307,7 @@ lib.callback.register('hPoslovi:server:getJobOutfits', function(source, jobName)
     local xPlayer = Framework.GetPlayer(source)
     if not xPlayer then return {} end
     
-    local pJobName = nil
-    if Framework.Type == 'esx' then
-        pJobName = xPlayer.job.name
-    elseif Framework.Type == 'qb' or Framework.Type == 'qbx' then
-        pJobName = xPlayer.PlayerData.job.name
-    end
-
-    if pJobName ~= jobName then
+    if not Framework.GetGroupGrade(xPlayer, jobName) then
         return {}
     end
     
@@ -273,14 +321,8 @@ RegisterNetEvent('hPoslovi:server:deleteJobOutfit', function(jobName, outfitName
     local xPlayer = Framework.GetPlayer(source)
     if not xPlayer then return end
     
-    local pJobName, pJobGrade = nil, nil
-    if Framework.Type == 'esx' then
-        pJobName, pJobGrade = xPlayer.job.name, xPlayer.job.grade
-    elseif Framework.Type == 'qb' or Framework.Type == 'qbx' then
-        pJobName, pJobGrade = xPlayer.PlayerData.job.name, xPlayer.PlayerData.job.grade.level
-    end
-
-    if pJobName ~= jobName then
+    local pJobGrade = Framework.GetGroupGrade(xPlayer, jobName)
+    if not pJobGrade then
         Framework.Notify(source, locale('not_part_of_job'))
         return
     end
@@ -310,123 +352,143 @@ end)
 -- JOB CREATION & MODIFICATION
 -- ========================================
 
-RegisterNetEvent('hPoslovi:server:createOrUpdateJob', function(jobData, isModifying)
+local function VehicleQuery(jobName, vehicle, vehicleType)
+    return {
+        query = [[
+            INSERT INTO hposlovi_vehicles
+                (job_name, label, model, color_r, color_g, color_b, plate, fullkit, min_grade, vehicle_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ]],
+        values = { jobName, vehicle.label, vehicle.model, vehicle.color_r or 255, vehicle.color_g or 255,
+            vehicle.color_b or 255, vehicle.plate or '', (vehicle.fullkit == true or tonumber(vehicle.fullkit) == 1) and 1 or 0,
+            vehicle.min_grade or 0, vehicleType }
+    }
+end
+
+local function SaveJob(source, job, editing)
+    if not Framework.CheckPerms(source) then return { ok = false } end
     while not dbInitialized do Wait(50) end
-    local source = source
-    local xPlayer = Framework.GetPlayer(source)
-    if not Framework.CheckPerms(source) then return end
-    
-    DebugLog((isModifying and 'Updating' or 'Creating') .. ' job: ' .. jobData.job)
-    
-    -- Save to hPoslovi database
-    if isModifying then
-        MySQL.query.await('UPDATE hposlovi_jobs SET job_label = ? WHERE job_name = ?', {jobData.label, jobData.job})
+
+    if type(job) ~= 'table' or type(job.job) ~= 'string' or type(job.label) ~= 'string'
+        or job.job == '' or #job.job > 50 or job.label == '' or #job.label > 100 then
+        return { ok = false }
+    end
+
+    local name = job.job
+    local exists = MySQL.scalar.await('SELECT 1 FROM hposlovi_jobs WHERE job_name = ?', { name })
+    if editing and not exists then
+        return { ok = false, message = locale('job_data_not_found') }
+    elseif not editing and exists then
+        return { ok = false, message = locale('ui_job_exists') }
+    end
+
+    local queries = {}
+    local function add(query, values)
+        queries[#queries + 1] = { query = query, values = values }
+    end
+    local function position(kind, coords, heading, extra)
+        if type(coords) ~= 'table' or not coords.x or not coords.y or not coords.z then return end
+        add([[
+            INSERT INTO hposlovi_positions (job_name, position_type, x, y, z, heading, extra_data)
+            VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''))
+        ]], { name, kind, coords.x, coords.y, coords.z, tonumber(heading or coords.heading) or 0.0, extra or '' })
+    end
+
+    if editing then
+        add('UPDATE hposlovi_jobs SET job_label = ? WHERE job_name = ?', { job.label, name })
     else
-        MySQL.insert.await('INSERT INTO hposlovi_jobs (job_name, job_label) VALUES (?, ?)', {jobData.job, jobData.label})
+        add('INSERT INTO hposlovi_jobs (job_name, job_label) VALUES (?, ?)', { name, job.label })
     end
-    
-    -- Update framework
-    local bossGrade = jobData.bossmenu and jobData.bossmenu.gradoboss or 4
-    Framework.CreateOrUpdateJob(jobData.job, jobData.label, jobData.gradi, bossGrade)
-    
-    if Config.AutoSetJob then
-        Framework.SetPlayerJob(source, jobData.job, 0)
-    end
-    
-    -- Delete old positions and save new ones
-    MySQL.query.await('DELETE FROM hposlovi_positions WHERE job_name = ?', {jobData.job})
-    
-    -- Boss menu position
-    if jobData.bossmenu and jobData.bossmenu.pos then
-        local extra = json.encode({boss_grade = jobData.bossmenu.gradoboss})
-        MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z, extra_data) VALUES (?, ?, ?, ?, ?, ?)', {
-            jobData.job, 'bossmenu', jobData.bossmenu.pos.x, jobData.bossmenu.pos.y, jobData.bossmenu.pos.z, extra
-        })
-    end
-    
-    -- Wardrobe position
-    if jobData.camerino then
-        MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z) VALUES (?, ?, ?, ?, ?)', {
-            jobData.job, 'wardrobe', jobData.camerino.x, jobData.camerino.y, jobData.camerino.z
-        })
-    end
-    
-    -- Garage positions
-    if jobData.garage then
-        if jobData.garage.pos1 then
-            MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z) VALUES (?, ?, ?, ?, ?)', {
-                jobData.job, 'garage_retrieve', jobData.garage.pos1.x, jobData.garage.pos1.y, jobData.garage.pos1.z
-              })
-        end
-        if jobData.garage.pos2 then
-            MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z, heading) VALUES (?, ?, ?, ?, ?, ?)', {
-                jobData.job, 'garage_spawn', jobData.garage.pos2.x, jobData.garage.pos2.y, jobData.garage.pos2.z, jobData.garage.heading or 0.0
-            })
+    local boss = job.bossmenu or {}
+    local bossGrade = tonumber(boss.gradoboss) or defaultBossGrade
+    local grades = type(job.gradi) == 'table' and #job.gradi > 0 and job.gradi or Config.IfNotGrades
+    local garage, helipad = job.garage or {}, job.helipad or {}
+
+    Framework.AddJobQueries(queries, name, job.label, grades)
+    add('DELETE FROM hposlovi_positions WHERE job_name = ?', { name })
+    position('bossmenu', boss.pos, nil, json.encode({ boss_grade = bossGrade }))
+    position('wardrobe', job.camerino)
+    position('garage_retrieve', garage.pos1)
+    position('garage_spawn', garage.pos2, garage.heading)
+    position('helipad_retrieve', helipad.pos1)
+    position('helipad_spawn', helipad.pos2, helipad.heading)
+
+    add('DELETE FROM hposlovi_inventories WHERE job_name = ?', { name })
+    for _, stash in ipairs(job.inv or {}) do
+        local label = stash.label or stash.nomedeposito
+        local pos = type(stash.pos) == 'table' and stash.pos or {}
+        if label and stash.slots and stash.peso then
+            add([[
+                INSERT INTO hposlovi_inventories
+                    (job_name, inventory_id, label, slots, max_weight, min_grade, x, y, z, heading)
+                VALUES (?, COALESCE(NULLIF(?, ''), UUID()), ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''))
+            ]], { name, tostring(stash.id or ''), label, tonumber(stash.slots), tonumber(stash.peso), tonumber(stash.grado) or 0,
+                tostring(pos.x or ''), tostring(pos.y or ''), tostring(pos.z or ''), tostring(tonumber(pos.heading) or '') })
         end
     end
-    
-    -- Helipad positions
-    if jobData.helipad then
-        if jobData.helipad.pos1 then
-            MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z) VALUES (?, ?, ?, ?, ?)', {
-                jobData.job, 'helipad_retrieve', jobData.helipad.pos1.x, jobData.helipad.pos1.y, jobData.helipad.pos1.z
-            })
+
+    if not editing then
+        for _, vehicle in ipairs(garage.veicoli or {}) do
+            queries[#queries + 1] = VehicleQuery(name, vehicle, 'car')
         end
-        if jobData.helipad.pos2 then
-            MySQL.insert.await('INSERT INTO hposlovi_positions (job_name, position_type, x, y, z, heading) VALUES (?, ?, ?, ?, ?, ?)', {
-                jobData.job, 'helipad_spawn', jobData.helipad.pos2.x, jobData.helipad.pos2.y, jobData.helipad.pos2.z, jobData.helipad.heading or 0.0
-            })
+        for _, vehicle in ipairs(helipad.veicoli or {}) do
+            queries[#queries + 1] = VehicleQuery(name, vehicle, 'heli')
         end
     end
-    
-    -- Delete old inventories and save new ones
-    MySQL.query.await('DELETE FROM hposlovi_inventories WHERE job_name = ?', {jobData.job})
-    
-    if jobData.inv then
-        for idx, inv in ipairs(jobData.inv) do
-            if inv.label and inv.slots and inv.peso then
-                local invX = inv.pos and inv.pos.x or nil
-                local invY = inv.pos and inv.pos.y or nil
-                local invZ = inv.pos and inv.pos.z or nil
-                
-                MySQL.insert.await('INSERT INTO hposlovi_inventories (job_name, inventory_id, label, slots, max_weight, min_grade, x, y, z) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', {
-                    jobData.job, tostring(idx), inv.label, tonumber(inv.slots), tonumber(inv.peso), tonumber(inv.grado) or 0,
-                    invX, invY, invZ
-                })
-                
-                exports.ox_inventory:RegisterStash(jobData.job .. tostring(idx), inv.label, tonumber(inv.slots), tonumber(inv.peso), false)
-                DebugLog('Registered inventory: ' .. jobData.job .. tostring(idx))
-            end
-        end
+
+    if not MySQL.transaction.await(queries) then return { ok = false } end
+
+    Framework.ApplyJob(name, job.label, grades, bossGrade)
+    if type(boss.pos) == 'table' and boss.pos.x then Framework.RegisterSociety(name, job.label) end
+    RegisterJobStashes(name)
+    if not editing and Config.AutoSetJob then
+        Framework.SetPlayerJob(source, name, 0)
     end
-    
-    Framework.Notify(source, isModifying and locale('job_updated_success') or locale('job_created_success'))
+    Framework.Notify(source, editing and locale('job_updated_success') or locale('job_created_success'))
     TriggerClientEvent('hPoslovi:client:refreshJobs', -1)
-    DebugLog('Markers refreshed on all clients')
+    return { ok = true }
+end
+
+local function Mutation(label, handler)
+    return function(source, ...)
+        local ok, result = pcall(handler, source, ...)
+        if ok then return result end
+        print(('[cJobCreator] %s failed: %s'):format(label, result))
+        return { ok = false }
+    end
+end
+
+local saveJob = Mutation('Job save', SaveJob)
+lib.callback.register('hPoslovi:server:saveJob', saveJob)
+RegisterNetEvent('hPoslovi:server:createOrUpdateJob', function(job, editing)
+    saveJob(source, job, editing)
 end)
 
--- Delete job
-RegisterNetEvent('hPoslovi:server:deleteJob', function(jobName)
+local deleteJob = Mutation('Job deletion', function(source, jobName)
+    if not Framework.CheckPerms(source) then return { ok = false } end
     while not dbInitialized do Wait(50) end
-    local source = source
-    local xPlayer = Framework.GetPlayer(source)
-    if not Framework.CheckPerms(source) then return end
-    
-    -- Delete from Framework
-    Framework.DeleteJob(jobName)
-    
-    -- Delete from hPoslovi database
-    MySQL.query.await('DELETE FROM hposlovi_jobs WHERE job_name = ?', {jobName})
-    MySQL.query.await('DELETE FROM hposlovi_positions WHERE job_name = ?', {jobName})
-    MySQL.query.await('DELETE FROM hposlovi_inventories WHERE job_name = ?', {jobName})
-    MySQL.query.await('DELETE FROM hposlovi_vehicles WHERE job_name = ?', {jobName})
-    MySQL.query.await('DELETE FROM hposlovi_outfits WHERE job_name = ?', {jobName})
-    
+
+    if type(jobName) ~= 'string' or not MySQL.scalar.await('SELECT 1 FROM hposlovi_jobs WHERE job_name = ?', { jobName }) then
+        return { ok = false, message = locale('job_data_not_found') }
+    end
+
+    local queries = {}
+    for _, name in ipairs({ 'positions', 'inventories', 'vehicles', 'outfits', 'jobs' }) do
+        queries[#queries + 1] = { query = 'DELETE FROM hposlovi_' .. name .. ' WHERE job_name = ?', values = { jobName } }
+    end
+    Framework.AddDeleteJobQueries(queries, jobName)
+    if not MySQL.transaction.await(queries) then return { ok = false } end
+
+    Framework.RemoveJob(jobName)
+    RegisterJobStashes(jobName)
     jobOutfits[jobName] = nil
-    
-    DebugLog('Job deleted: ' .. jobName)
     Framework.Notify(source, locale('job_deleted_success'))
     TriggerClientEvent('hPoslovi:client:refreshJobs', -1)
+    return { ok = true }
+end)
+lib.callback.register('hPoslovi:server:deleteJob', deleteJob)
+RegisterNetEvent('hPoslovi:server:deleteJob', function(jobName)
+    deleteJob(source, jobName)
 end)
 
 -- ========================================
@@ -443,63 +505,55 @@ lib.callback.register('hPoslovi:server:getAllJobs', function(source)
             local jobData = {
                 job = job.job_name,
                 label = job.job_label,
-                bossmenu = { pos = false, gradoboss = 4 },
+                bossmenu = { pos = false, gradoboss = defaultBossGrade },
                 garage   = { pos1 = false, pos2 = false, heading = 0.0 },
                 helipad  = { pos1 = false, pos2 = false, heading = 0.0 },
                 inv = {},
                 gradi = {}
             }
             
-            -- Get positions
+            local legacyStashes = {}
             local positions = MySQL.query.await('SELECT * FROM hposlovi_positions WHERE job_name = ?', {job.job_name})
-            if positions then
-                for _, pos in ipairs(positions) do
-                    if pos.position_type == 'bossmenu' then
-                        jobData.bossmenu.pos = {x = pos.x, y = pos.y, z = pos.z}
-                        if pos.extra_data then
-                            local extra = json.decode(pos.extra_data)
-                            jobData.bossmenu.gradoboss = extra.boss_grade or 4
-                        end
-                    elseif pos.position_type == 'wardrobe' then
-                        jobData.camerino = {x = pos.x, y = pos.y, z = pos.z}
-                    elseif pos.position_type == 'garage_retrieve' then
-                        jobData.garage.pos1 = {x = pos.x, y = pos.y, z = pos.z}
-                    elseif pos.position_type == 'garage_spawn' then
-                        jobData.garage.pos2 = {x = pos.x, y = pos.y, z = pos.z}
-                        jobData.garage.heading = pos.heading or 0.0
-                    elseif pos.position_type == 'helipad_retrieve' then
-                        jobData.helipad.pos1 = {x = pos.x, y = pos.y, z = pos.z}
-                    elseif pos.position_type == 'helipad_spawn' then
-                        jobData.helipad.pos2 = {x = pos.x, y = pos.y, z = pos.z}
-                        jobData.helipad.heading = pos.heading or 0.0
-                    elseif pos.position_type == 'inventory' and pos.extra_data then
+            for _, pos in ipairs(positions) do
+                local coords = { x = pos.x, y = pos.y, z = pos.z, heading = pos.heading }
+                if pos.position_type == 'bossmenu' then
+                    jobData.bossmenu.pos = coords
+                    if pos.extra_data then
                         local extra = json.decode(pos.extra_data)
-                        local invIdx = tonumber(pos.position_id) or #jobData.inv + 1
-                        if not jobData.inv[invIdx] then
-                            jobData.inv[invIdx] = {}
-                        end
-                        jobData.inv[invIdx].pos = {x = pos.x, y = pos.y, z = pos.z}
+                        jobData.bossmenu.gradoboss = extra.boss_grade or 4
                     end
+                elseif pos.position_type == 'wardrobe' then
+                    jobData.camerino = coords
+                elseif pos.position_type == 'garage_retrieve' then
+                    jobData.garage.pos1 = coords
+                elseif pos.position_type == 'garage_spawn' then
+                    jobData.garage.pos2 = coords
+                    jobData.garage.heading = pos.heading or 0.0
+                elseif pos.position_type == 'helipad_retrieve' then
+                    jobData.helipad.pos1 = coords
+                elseif pos.position_type == 'helipad_spawn' then
+                    jobData.helipad.pos2 = coords
+                    jobData.helipad.heading = pos.heading or 0.0
+                elseif pos.position_type == 'inventory' and pos.position_id then
+                    legacyStashes[pos.position_id] = coords
                 end
             end
-            
-            -- Get inventories
-            local inventories = MySQL.query.await('SELECT * FROM hposlovi_inventories WHERE job_name = ?', {job.job_name})
-            if inventories then
-                for _, inv in ipairs(inventories) do
-                    local invIdx = tonumber(inv.inventory_id) or #jobData.inv + 1
-                    if not jobData.inv[invIdx] then
-                        jobData.inv[invIdx] = {}
-                    end
-                    jobData.inv[invIdx].label = inv.label
-                    jobData.inv[invIdx].nomedeposito = inv.label
-                    jobData.inv[invIdx].slots = inv.slots
-                    jobData.inv[invIdx].peso = inv.max_weight
-                    jobData.inv[invIdx].grado = inv.min_grade
-                    if inv.x and inv.y and inv.z then
-                        jobData.inv[invIdx].pos = {x = inv.x, y = inv.y, z = inv.z}
-                    end
+
+            local inventories = MySQL.query.await('SELECT * FROM hposlovi_inventories WHERE job_name = ? ORDER BY id', {job.job_name})
+            for _, inv in ipairs(inventories) do
+                local coords = legacyStashes[inv.inventory_id]
+                if inv.x and inv.y and inv.z then
+                    coords = { x = inv.x, y = inv.y, z = inv.z, heading = inv.heading }
                 end
+                jobData.inv[#jobData.inv + 1] = {
+                    id = inv.inventory_id,
+                    label = inv.label,
+                    nomedeposito = inv.label,
+                    slots = inv.slots,
+                    peso = inv.max_weight,
+                    grado = inv.min_grade,
+                    pos = coords
+                }
             end
 
             -- Get grades configurations dynamically based on framework type
@@ -554,49 +608,42 @@ lib.callback.register('hPoslovi:server:getJobVehicles', function(source, jobName
     return vehicles or {}
 end)
 
-RegisterNetEvent('hPoslovi:server:addVehicle', function(jobName, vehicleData)
-    while not dbInitialized do Wait(50) end
-    local source = source
-    local xPlayer = Framework.GetPlayer(source)
-    if not Framework.CheckPerms(source) then return end
-    
-    local result = MySQL.insert.await('INSERT INTO hposlovi_vehicles (job_name, label, model, color_r, color_g, color_b, plate, fullkit, min_grade, vehicle_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', {
-        jobName,
-        vehicleData.label,
-        vehicleData.model,
-        vehicleData.color_r or 255,
-        vehicleData.color_g or 255,
-        vehicleData.color_b or 255,
-        vehicleData.plate,
-        vehicleData.fullkit and 1 or 0,
-        vehicleData.min_grade or 0,
-        vehicleData.vehicle_type or 'car'
-    })
-    
-    if result then
-        DebugLog('Vehicle added: ' .. vehicleData.label .. ' for ' .. jobName)
-        Framework.Notify(source, locale('vehaddedsuccessfully'))
-        TriggerClientEvent('hPoslovi:client:refreshVehicles', -1, jobName)
-    else
-        Framework.Notify(source, locale('failed_add_veh'))
+local addVehicle = Mutation('Vehicle addition', function(source, jobName, vehicle)
+    if not Framework.CheckPerms(source) or type(vehicle) ~= 'table' or type(jobName) ~= 'string' then
+        return { ok = false }
     end
+    while not dbInitialized do Wait(50) end
+
+    local vehicleType = vehicle.vehicle_type == 'heli' and 'heli' or 'car'
+    local insert = VehicleQuery(jobName, vehicle, vehicleType)
+    local result = MySQL.insert.await(insert.query, insert.values)
+    if not result then return { ok = false } end
+
+    Framework.Notify(source, locale('vehaddedsuccessfully'))
+    TriggerClientEvent('hPoslovi:client:refreshVehicles', -1, jobName)
+    return { ok = true }
+end)
+lib.callback.register('hPoslovi:server:addVehicle', addVehicle)
+RegisterNetEvent('hPoslovi:server:addVehicle', function(jobName, vehicle)
+    addVehicle(source, jobName, vehicle)
 end)
 
-RegisterNetEvent('hPoslovi:server:deleteVehicle', function(vehicleId, jobName)
-    while not dbInitialized do Wait(50) end
-    local source = source
-    local xPlayer = Framework.GetPlayer(source)
-    if not Framework.CheckPerms(source) then return end
-    
-    local result = MySQL.query.await('DELETE FROM hposlovi_vehicles WHERE id = ?', {vehicleId})
-    
-    if result then
-        DebugLog('Vehicle deleted: ID ' .. vehicleId)
-        Framework.Notify(source, locale('veh_deleted_success'))
-        TriggerClientEvent('hPoslovi:client:refreshVehicles', -1, jobName)
-    else
-        Framework.Notify(source, locale('failed_delete_veh'))
+local deleteVehicle = Mutation('Vehicle deletion', function(source, vehicleId, jobName)
+    if not Framework.CheckPerms(source) or not tonumber(vehicleId) or type(jobName) ~= 'string' then
+        return { ok = false }
     end
+    while not dbInitialized do Wait(50) end
+
+    local affected = MySQL.update.await('DELETE FROM hposlovi_vehicles WHERE id = ? AND job_name = ?', { vehicleId, jobName })
+    if not affected or affected == 0 then return { ok = false } end
+
+    Framework.Notify(source, locale('veh_deleted_success'))
+    TriggerClientEvent('hPoslovi:client:refreshVehicles', -1, jobName)
+    return { ok = true }
+end)
+lib.callback.register('hPoslovi:server:deleteVehicle', deleteVehicle)
+RegisterNetEvent('hPoslovi:server:deleteVehicle', function(vehicleId, jobName)
+    deleteVehicle(source, vehicleId, jobName)
 end)
 
 -- ========================================
