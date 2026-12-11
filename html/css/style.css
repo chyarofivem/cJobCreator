@@ -38,10 +38,9 @@
    Tokens
    The accent tokens are overwritten at runtime from Config.AccentColor
    (see applyAccent in js/script.js). Nothing else follows the accent.
+   Omit the color-scheme property for FiveM NUI compatibility.
    ========================================================= */
 :root {
-    color-scheme: dark;
-
     --accent:       #3a5bff;
     --accent-hover: #2449d8;
     --accent-text:  #688cfc;
