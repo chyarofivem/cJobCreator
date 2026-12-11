@@ -62,7 +62,9 @@ local function spawnProp(point)
             if entity ~= 0 and DoesEntityExist(entity) then
                 SetEntityAsMissionEntity(entity, true, true)
                 SetEntityHeading(entity, point.heading)
-                PlaceObjectOnGroundProper(entity)
+                if type(PlaceObjectOnGroundProperly) == 'function' then
+                    PlaceObjectOnGroundProperly(entity)
+                end
                 FreezeEntityPosition(entity, true)
                 point.entity = entity
                 exports.ox_target:addLocalEntity(entity, { point.option })
