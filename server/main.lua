@@ -40,18 +40,46 @@ local function RegisterJobStashes(jobName)
     registeredStashes[jobName] = next(current) and current or nil
 end
 
-local function RegisterBossSocieties()
+local function ProvisionBossSocieties(jobs)
+    if Framework.Type ~= 'esx' or GetResourceState('esx_society') ~= 'started' then return end
+    local canCreateAccounts = GetResourceState('esx_addonaccount') == 'started' and MySQL.scalar.await([[
+        SELECT 1 FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'addon_account'
+    ]])
+    local refreshAccounts = false
+    for _, job in ipairs(jobs) do
+        local society = Framework.RegisterSociety(job.job_name, job.job_label)
+        local account = 'society_' .. job.job_name
+        if canCreateAccounts and society and society.account == account
+            and not MySQL.scalar.await('SELECT 1 FROM addon_account WHERE name = ?', { account }) then
+            local inserted = MySQL.update.await(
+                'INSERT IGNORE INTO addon_account (name, label, shared) VALUES (?, ?, 1)',
+                { account, job.job_label }
+            )
+            refreshAccounts = refreshAccounts or (inserted and inserted > 0)
+        end
+    end
+    if refreshAccounts then TriggerEvent('esx_addonaccount:refreshAccounts') end
+end
+
+local function ProvisionSavedBossSocieties()
     if Framework.Type ~= 'esx' or GetResourceState('esx_society') ~= 'started' then return end
     local jobs = MySQL.query.await([[
         SELECT DISTINCT j.job_name, j.job_label
         FROM hposlovi_jobs j
         JOIN hposlovi_positions p ON p.job_name = j.job_name AND p.position_type = 'bossmenu'
     ]])
-    for _, job in ipairs(jobs) do Framework.RegisterSociety(job.job_name, job.job_label) end
+    ProvisionBossSocieties(jobs)
 end
 
 AddEventHandler('onResourceStart', function(resource)
-    if resource == 'esx_society' and dbInitialized then RegisterBossSocieties() end
+    if dbInitialized and (resource == 'esx_society' or resource == 'esx_addonaccount') then
+        ProvisionSavedBossSocieties()
+    end
+end)
+
+AddEventHandler('esx:sqlCatalogReady', function(tables)
+    if dbInitialized and tables and tables.addon_account then ProvisionSavedBossSocieties() end
 end)
 
 local function EnsureColumn(tableName, column, definition)
@@ -198,7 +226,7 @@ MySQL.ready(function()
     
     -- Register jobs dynamically in framework memory
     Framework.InitStartupJobs()
-    RegisterBossSocieties()
+    ProvisionSavedBossSocieties()
     
     dbInitialized = true
     print('[hPoslovi] Database initialization complete!')
@@ -221,11 +249,11 @@ end)
 
 -- Only show native ESX account actions for existing shared accounts.
 lib.callback.register('hPoslovi:server:getBossOptions', function(source, jobName)
+    if Framework.Type ~= 'esx' or GetResourceState('esx_society') ~= 'started' then return nil end
     local player = Framework.GetPlayer(source)
     if not player or not Framework.GetGroupGrade(player, jobName) then return nil end
 
-    local hasExport, society = pcall(function() return exports.esx_society:GetSociety(jobName) end)
-    if not hasExport then return { wash = false } end
+    local society = Framework.GetSociety(jobName)
 
     local hasAccount = false
     if society and society.account and GetResourceState('esx_addonaccount') == 'started' then
@@ -439,7 +467,9 @@ local function SaveJob(source, job, editing)
     if not MySQL.transaction.await(queries) then return { ok = false } end
 
     Framework.ApplyJob(name, job.label, grades, bossGrade)
-    if type(boss.pos) == 'table' and boss.pos.x then Framework.RegisterSociety(name, job.label) end
+    if type(boss.pos) == 'table' and boss.pos.x then
+        ProvisionBossSocieties({ { job_name = name, job_label = job.label } })
+    end
     RegisterJobStashes(name)
     if not editing and Config.AutoSetJob then
         Framework.SetPlayerJob(source, name, 0)

@@ -30,7 +30,7 @@
 - **Storage** uses the safe (`prop_ld_int_safe_01` on stock GTA V).
 - **Wardrobe** uses the locker (`p_cs_locker_01_s`).
 - **Garage and helipad pickup** use the parking meter (`prop_parkingpay`). Return zones appear around the configured spawn point for drivers.
-- **Boss menu** uses the laptop (`as_prop_as_laptop_01a`). On ESX, cJobCreator registers missing societies for jobs with a laptop. Account actions appear when the society has a shared account, and the native menu still requires an ESX boss grade.
+- **Boss menu** uses the laptop (`as_prop_as_laptop_01a`). On ESX, saving a laptop position registers the society and creates its default shared account through `esx_addonaccount`. Startup picks up existing jobs with laptops. ESX also checks the player's primary job and rank ID. The default accepted rank ID is `boss`, as configured in `esx_society`.
 - Set positions in the job editor. The resource creates the props near players and updates them when jobs change.
 - **Illenium Appearance Wardrobe**: Open wardrobes, preview, save, or delete uniforms directly from a shared faction vault (grade-restricted for administrative options).
 - **Database-Stored Faction Garages**: Register vehicles with custom model spawn codes, labels, plate prefixes, colors (RGB), and full engine/suspension modification packages.
@@ -119,6 +119,6 @@ Locales are loaded directly from the `locales/` directory:
 
 ## 🛠️ Developer Technical Notes
 
-- **ESX society integration**: Triggered via `YourBossmenuFunc` custom configurations in `config.lua` or server events calling `esx_society:openBossMenu`.
+- **ESX society integration**: The laptop opens the native `esx_society:openBossMenu`. Existing custom account names and balances are preserved.
 - **Illenium wardrobe handler**: Dynamic grade evaluation reads positions from the database first, confirms permissions, and opens wardrobes using `illenium-appearance` API hooks.
 - **Refresh Flow**: Creating or modifying a job auto-executes `ESX.RefreshJobs()` and triggers `hPoslovi:client:refreshJobs` globally to synchronize ox_target interactions on all clients.
